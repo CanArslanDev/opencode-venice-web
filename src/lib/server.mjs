@@ -291,6 +291,10 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
       }
       const parsed = parseToolReply(text)
       for (const rename of inspectCalls(parsed, mapping.toolSchemas)) log(`  ~ tool name ${rename}`)
+      if (collected.nativeTools.size && (!parsed.tool_calls || parsed.problems?.length)) {
+        log(`  ~ answer written after ${collected.steps.size} venice step(s) of "Tool not found" (native calls: ${[...collected.nativeTools].join(', ')}), discarding it`)
+        return serverLoopMessage()
+      }
       return parsed
     }
     message = read(state.text, state)
@@ -319,7 +323,8 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
       log(`  ~ ${decision.reason}, retrying...`)
       try {
         // the retry resends the same image parts, so their bytes go along again
-        const retryResponse = await upstreamChat(withRetryReminder(mapping.request, decision.reminder), INFERENCE_PATH, signal, mapping.images)
+        const retryBase = message.serverLoop ? { ...mapping.request, reasoningMode: 'disabled' } : mapping.request
+        const retryResponse = await upstreamChat(withRetryReminder(retryBase, decision.reminder), INFERENCE_PATH, signal, mapping.images)
         if (!retryResponse.ok) break
         // the last allowed retry runs to the end, so the turn always gets an answer
         const retryState = yield* collectStream(retryResponse.body, mapping, chunk, {
