@@ -1130,6 +1130,89 @@ export function countTokens(text) {
   return Math.max(1, Math.ceil(String(text).length / 4))
 }
 
+/** Width and height read from a PNG, JPEG, GIF or WebP header, or null. */
+export function imageDimensions(data) {
+  if (!data?.length) return null
+  if (data.length >= 24 && data.toString('latin1', 1, 4) === 'PNG') return { width: data.readUInt32BE(16), height: data.readUInt32BE(20) }
+  if (data.length >= 10 && data.toString('latin1', 0, 4) === 'GIF8') return { width: data.readUInt16LE(6), height: data.readUInt16LE(8) }
+  if (data.length >= 30 && data.toString('latin1', 0, 4) === 'RIFF' && data.toString('latin1', 8, 12) === 'WEBP') {
+    const chunk = data.toString('latin1', 12, 16)
+    if (chunk === 'VP8X') return { width: 1 + data.readUIntLE(24, 3), height: 1 + data.readUIntLE(27, 3) }
+    if (chunk === 'VP8 ') return { width: data.readUInt16LE(26) & 0x3fff, height: data.readUInt16LE(28) & 0x3fff }
+    if (chunk === 'VP8L') {
+      const bits = data.readUInt32LE(21)
+      return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 }
+    }
+  }
+  if (data[0] === 0xff && data[1] === 0xd8) {
+    // walk the JPEG segments to the first start-of-frame marker
+    let offset = 2
+    while (offset + 9 < data.length && data[offset] === 0xff) {
+      const marker = data[offset + 1]
+      const length = data.readUInt16BE(offset + 2)
+      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+        return { width: data.readUInt16BE(offset + 7), height: data.readUInt16BE(offset + 5) }
+      }
+      offset += 2 + length
+    }
+  }
+  return null
+}
+
+/** Estimate for an image whose size cannot be read: a 1024x1024 picture. */
+export const UNKNOWN_IMAGE_TOKENS = 765
+
+/**
+ * Tokens for one image the model sees, from its pixel size and never from its
+ * bytes: metadata or compression change the bytes, not what the model reads.
+ * Venice reports no image tokens, so this follows the common tile estimate
+ * (fit in 2048x2048, short side to 768, 170 tokens per 512-pixel tile plus 85).
+ */
+export function imageTokens(data) {
+  const size = imageDimensions(data)
+  if (!size?.width || !size?.height) return UNKNOWN_IMAGE_TOKENS
+  let { width, height } = size
+  const fit = Math.min(1, 2048 / width, 2048 / height)
+  width *= fit
+  height *= fit
+  const short = Math.min(1, 768 / Math.min(width, height))
+  width *= short
+  height *= short
+  return 85 + 170 * Math.ceil(width / 512) * Math.ceil(height / 512)
+}
+
+/**
+ * Estimated prompt tokens of an OpenAI `messages` array, as the proxy sends it
+ * on: text and tool calls by their text; the images of the latest user message
+ * (the only ones sent as bytes, `splitImages()`) by their pixel size; older
+ * images by their `[image]` placeholder. Base64 never counts as text: one 3 MB
+ * screenshot used to come to about a million "tokens". Used for
+ * `usage.prompt_tokens`.
+ */
+export function promptTokens(messages) {
+  if (!Array.isArray(messages)) return 0
+  const latestUser = messages.findLastIndex((message) => message?.role === 'user')
+  let total = 0
+  messages.forEach((message, index) => {
+    if (!message) return
+    total += 4 // role and message framing
+    let split = null
+    if (index === latestUser && Array.isArray(message.content)) {
+      try {
+        split = splitImages(message.content)
+      } catch {
+        // an image the request will refuse anyway: count its placeholder
+      }
+    }
+    total += countTokens(split ? split.text : textOf(message.content))
+    for (const image of split?.images ?? []) total += imageTokens(image.data)
+    for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : []) {
+      total += countTokens(call?.function?.name) + countTokens(call?.function?.arguments)
+    }
+  })
+  return total
+}
+
 /**
  * Incremental SSE frame reader for the Venice stream: `event:`/`data:` lines,
  * `:` comments as keepalives, `[DONE]` terminator.
