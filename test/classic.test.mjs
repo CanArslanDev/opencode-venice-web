@@ -294,7 +294,7 @@ test('each model takes the route that really serves it', () => {
   assert.equal(routeFor('qwen3-5-35b-a3b'), 'classic')
   assert.equal(routeFor('zai-org-glm-5.2'), 'classic')
   const agent = Object.keys(MODELS).filter((id) => routeFor(id) === 'agent')
-  assert.deepEqual(agent, ['deepseek-v4-1-flash-free'])
+  assert.deepEqual(agent, ['deepseek-v4-1-flash-free', 'deepseek-v4-1-flash', 'z-ai-glm-5-3-flash'])
 })
 
 test('VENICE_WEB_CHAT_ROUTE sends every model down one route', () => {
@@ -319,9 +319,9 @@ test('OpenCode is told the window a route really reads, not the catalogue contex
   assert.deepEqual(openCodeLimit({ context: 524288, output: 32768 }), { context: 524288, output: 32768 })
 })
 
-test('every classic-route model has a measured window no larger than its catalogue context', () => {
+test('every model has a measured window no larger than its catalogue context', () => {
   const bad = Object.entries(MODELS)
-    .filter(([id, model]) => routeFor(id) === 'classic' && !(model.window > 0 && model.window <= model.context))
+    .filter(([, model]) => !(model.window > 0 && model.window <= model.context))
     .map(([id]) => id)
   assert.deepEqual(bad, [])
 })

@@ -4,9 +4,10 @@
 
 - **Each model now runs on the route that really serves it.** Venice's agent
   route answered all 19 catalogue models with DeepSeek V4.1 Flash Uncensored
-  (measured 2026-12-12), so picking another model changed nothing. Only
-  `deepseek-v4-1-flash-free` stays on the agent route; every other model goes
-  to the classic route, which served the model asked for.
+  (measured 2026-12-12), so picking another model changed nothing. Only the
+  models the agent route really runs stay there (`deepseek-v4-1-flash-free`,
+  `deepseek-v4-1-flash`, `z-ai-glm-5-3-flash`); every other model goes to the
+  classic route, which served the model asked for.
   `VENICE_WEB_CHAT_ROUTE=agent|classic` still forces one route. First reported
   by @Vednix in #10.
 
@@ -22,6 +23,24 @@
   `^4[0-9]` in a model's output as `^1^[0-9]` there. The proxy cannot undo it
   and now logs a warning when a reply carries that mark.
   `deepseek-v4-1-flash-free` is not affected. `docs/PROTOCOL.md` §2d.
+
+- **Nine models added**, all `usesCredits: false` in Venice's catalogue on
+  2026-12-12 and answered under their own id: `deepseek-v4-1-flash` and
+  `z-ai-glm-5-3-flash` (agent route, 600k and 400k tokens read),
+  `zai-org-glm-4.7-app`, `olafangensan-glm-4.7-flash-heretic`,
+  `qwen3-coder-480b-a35b-instruct-turbo`, `qwen3-vl-235b-a22b`,
+  `nvidia-nemotron-3-ultra-550b-a55b`,
+  `nvidia-nemotron-3-5-lightning-30b-a3b` and `venice-uncensored-role-play`.
+
+- **Image input only where the model itself sees the image.** For a model
+  without image input Venice answers an image request with
+  `qwen3-5-35b-a3b` and says nothing. Thirteen models are now marked
+  text-only, seven of which were marked as taking images before. Rerun
+  `venice-web-sync`.
+
+- **`deepseek-v4-1-flash-free` is given 240k tokens, not 524k.** A prompt of
+  320k tokens and more was compacted into a summary by Venice; 240k arrived
+  whole.
 
 - **Three models removed.** `zai-org-glm-4.6` and `e2ee-gpt-oss-120b-p` are
   gone from Venice's catalogue (`modelNotFound`), and `gemma4-uncensored` was

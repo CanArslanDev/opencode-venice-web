@@ -137,7 +137,25 @@ test('multipartBody encodes the request and each image as the web client does', 
   assert.deepEqual(Buffer.from(await file.arrayBuffer()), Buffer.from(PNG_A, 'base64'))
 })
 
-test('the catalogue marks every measured model as taking images', () => {
-  const missing = Object.entries(MODELS).filter(([, model]) => !model.vision).map(([id]) => id)
-  assert.deepEqual(missing, [])
+test('the catalogue marks only models that answered about an image themselves', () => {
+  // 2026-12-12: for these the classic route answered an image request with
+  // qwen3-5-35b-a3b instead (or with HTTP 500), so OpenCode must not send them images
+  const swapped = [
+    'zai-org-glm-5.2',
+    'zai-org-glm-4.7-app',
+    'olafangensan-glm-4.7-flash-heretic',
+    'qwen3-coder-480b-a35b-instruct-turbo',
+    'nvidia-nemotron-3-ultra-550b-a55b',
+    'nvidia-nemotron-3-5-lightning-30b-a3b',
+    'venice-uncensored-role-play',
+    'aion-labs-aion-3-0',
+    'aion-labs-aion-3-0-mini',
+    'deepseek-ai-DeepSeek-V3.2',
+    'e2ee-qwen3-6-35b-a3b',
+    'e2ee-gemma-4-26b-a4b-uncensored-p',
+    'e2ee-qwen-2-5-7b-p',
+  ]
+  const without = Object.entries(MODELS).filter(([, model]) => !model.vision).map(([id]) => id)
+  assert.deepEqual(without.sort(), swapped.sort())
+  assert.equal(MODELS[DEFAULT_MODEL].vision, true)
 })
