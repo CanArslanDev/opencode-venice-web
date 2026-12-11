@@ -118,6 +118,39 @@ export function serverLoopMessage() {
   return { content: '', tool_calls: null, sawEnvelope: false, serverLoop: true }
 }
 
+/**
+ * True when the reply was written after Venice answered a native call with
+ * "Tool not found" and offers nothing the client can execute. Such a reply is
+ * the model reacting to errors the client never saw ("the tool layer is down"),
+ * so it is retried, never forwarded. A reply that recovered with valid tool
+ * calls is kept.
+ *
+ * @param {{ tool_calls: unknown[]|null, problems?: string[] }} message parsed reply
+ * @param {{ steps: Set<string>, nativeTools: Set<string> }} collected stream state
+ */
+export function writtenAfterNativeCall(message, collected) {
+  const sawNative = (collected?.steps?.size ?? 0) > 0 || (collected?.nativeTools?.size ?? 0) > 0
+  return sawNative && (!message.tool_calls || (message.problems?.length ?? 0) > 0)
+}
+
+/**
+ * The request for a retry: the reminder as a trailing user message, and, once
+ * Venice has looped on native calls in this turn, reasoning switched off. Native
+ * calls come from the thinking mode: with reasoning on they hit about half of
+ * the requests from the 4th-5th tool batch on, with it off none in 59
+ * (OpenCode, deepseek-v4-1-flash-free, 2026-12-10).
+ */
+export function retryRequest(request, reminder, { nativeLoop = false } = {}) {
+  return withRetryReminder(nativeLoop ? { ...request, reasoningMode: 'disabled' } : request, reminder)
+}
+
+/**
+ * Shown when every attempt of a turn looped on native calls. It must not say the
+ * tools are broken: it lands in the history, and the model copies it.
+ */
+export const NATIVE_LOOP_GAVE_UP =
+  '(venice-web proxy: the model kept using its built-in tool-call format, which Venice cannot run, on every attempt this turn. Your tools work. Send "continue" to try again.)'
+
 /** Builds the reminder for tool calls the agent cannot execute. */
 export const invalidCallReminder = (problems, available) =>
   `your last tool call(s) cannot be executed: ${problems.join('; ')}. Send the reply again with complete, valid tool calls. Available tools: ${available.join(', ')}.`

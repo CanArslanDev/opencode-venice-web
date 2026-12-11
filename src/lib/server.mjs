@@ -20,6 +20,7 @@ import {
   parseJudgeVerdict,
   parseToolReply,
   preferAnswer,
+  retryRequest,
   serverLoopMessage,
   shouldRetry,
   MAX_IMAGES,
@@ -27,7 +28,8 @@ import {
   imageFromDataUrl,
   sseReader,
   toVeniceRequest,
-  withRetryReminder,
+  writtenAfterNativeCall,
+  NATIVE_LOOP_GAVE_UP,
 } from './emulate.mjs'
 import { MODELS } from './models.mjs'
 import { debugRaw, log, preview, warn } from './log.mjs'
@@ -145,7 +147,9 @@ export async function* collectStream(upstreamBody, mapping, chunk, { stopServerL
     // is convinced its tools are broken and gives up without a result (the
     // "done, but no answer until I ask again" sessions, 2026-11-05). Each step is
     // one `veniceai:tool_call_generation` item; the names it tried are in
-    // `detected_tools`.
+    // `detected_tools`. A normal reply has no such item, and every one captured
+    // named a tool, so the first one already means the attempt is lost: it is
+    // stopped there, before Venice feeds the model "Tool not found".
     if (debug) {
       state.events[event.type] = (state.events[event.type] ?? 0) + 1
       if (event.type === 'response.output_item.done' && /server_function_call/.test(event.item?.type ?? '')) {
@@ -154,6 +158,11 @@ export async function* collectStream(upstreamBody, mapping, chunk, { stopServerL
     }
     if (event.type === 'veniceai:tool_call_generation.in_progress') {
       for (const tool of event.detected_tools ?? []) if (tool?.name) state.nativeTools.add(tool.name)
+      if (stopServerLoop && mapping.emulatedTools && state.nativeTools.size) {
+        state.serverLoop = true
+        state.terminal = true
+        return STOP
+      }
     }
     if (event.item?.type === 'veniceai:tool_call_generation' && event.item.id) {
       state.steps.add(event.item.id)
@@ -208,12 +217,12 @@ export async function* collectStream(upstreamBody, mapping, chunk, { stopServerL
 const STOP = Symbol('stop')
 
 /**
- * Venice agent steps allowed in one response before the proxy stops it. One
- * step is a normal reply; a second or third is the model recovering from one
- * native call; past that it is looping on "Tool not found" (measured: every
- * 10-step response gave up without a result).
+ * Venice agent steps allowed in one response before the proxy stops it, for a
+ * step whose `detected_tools` named nothing (never seen; the named case stops
+ * at the first step). A second step means the model has already been told
+ * "Tool not found" once.
  */
-const SERVER_LOOP_STEPS = 3
+const SERVER_LOOP_STEPS = 1
 
 /**
  * Asks the judge whether a reply without tool calls may end the turn. Any
@@ -291,12 +300,18 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
       }
       const parsed = parseToolReply(text)
       for (const rename of inspectCalls(parsed, mapping.toolSchemas)) log(`  ~ tool name ${rename}`)
+      if (writtenAfterNativeCall(parsed, collected)) {
+        log(`  ~ answer written after ${collected.steps.size} venice step(s) of "Tool not found" (native calls: ${[...collected.nativeTools].join(', ')}), discarding it`)
+        return serverLoopMessage()
+      }
       return parsed
     }
     message = read(state.text, state)
     const last = [...(body.messages ?? [])].reverse().find((item) => item.role !== 'system' && item.role !== 'developer')
     let judged = 0
     let formatRetries = 0
+    // once Venice looped in this turn, every later retry goes without reasoning
+    let nativeLoop = !!message.serverLoop
 
     // Up to two extra attempts while the reply is unhelpful. Every trigger is
     // structural (see shouldRetry); a reply that ends the turn right after a tool
@@ -319,13 +334,19 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
       log(`  ~ ${decision.reason}, retrying...`)
       try {
         // the retry resends the same image parts, so their bytes go along again
-        const retryResponse = await upstreamChat(withRetryReminder(mapping.request, decision.reminder), INFERENCE_PATH, signal, mapping.images)
+        const retryResponse = await upstreamChat(
+          retryRequest(mapping.request, decision.reminder, { nativeLoop }),
+          INFERENCE_PATH,
+          signal,
+          mapping.images,
+        )
         if (!retryResponse.ok) break
-        // the last allowed retry runs to the end, so the turn always gets an answer
-        const retryState = yield* collectStream(retryResponse.body, mapping, chunk, {
-          stopServerLoop: formatRetries < 2,
-        })
+        // Every retry is stopped at a native call too: an answer written after
+        // "Tool not found" is discarded anyway (writtenAfterNativeCall), so
+        // reading the loop to the end only costs time.
+        const retryState = yield* collectStream(retryResponse.body, mapping, chunk, { stopServerLoop: true })
         const retryMessage = read(retryState.text, retryState)
+        if (retryMessage.serverLoop) nativeLoop = true
         if (preferAnswer(retryMessage, message, { replaceAnswer: decision.replaceAnswer })) {
           state = retryState
           message = retryMessage
@@ -340,6 +361,8 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
       }
     }
 
+    // every attempt looped: say so, without claiming the tools are broken
+    if (message.serverLoop) message.content = NATIVE_LOOP_GAVE_UP
     // Never forward a blank assistant turn: it is invisible in the client.
     applyFallback(message, state.text)
   }

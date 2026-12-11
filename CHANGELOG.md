@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **"Tool not found" mid-task with reasoning on.** With a reasoning variant
+  (`medium`/`high`), DeepSeek sometimes calls tools natively; Venice's own agent
+  loop then answers "Tool not found" up to ten times inside one response, and the
+  model tells the user its tools are down. The last retry let that loop run to
+  the end and its answer reached the client (the judge often called it
+  "finished"). Now an answer written after a hidden "Tool not found" step is
+  discarded and retried, and a retry after a native-call loop is sent with
+  reasoning disabled. Measured with OpenCode on Linux, `deepseek-v4-1-flash-free`,
+  `reasoningEffort: high`: about half of the requests looped from the 4th-5th
+  tool batch on, with a "tools are unavailable" answer reaching the user; after
+  the change every loop was recovered by the first retry (~3-8 s) and no such
+  answer got through. With reasoning off: 0 loops in 59 requests.
+  The proxy now stops a response at the first native call, before Venice answers
+  "Tool not found" (it used to let 3 hidden steps run, 10-30 s), on every attempt.
+  If every attempt of a turn loops, the answer says the tools work and that
+  "continue" tries again, instead of an empty reply.
+
 - **A one-off Cloudflare block no longer ends the request.** Cloudflare
   sometimes answers a single curl request with its block page while the session
   is valid, and the proxy reported "Venice asked for a Cloudflare challenge
