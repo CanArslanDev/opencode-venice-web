@@ -77,3 +77,12 @@ export const cloudflareRetryDelayMs = Math.max(0, Number(process.env.VENICE_WEB_
 export const judgeEnabled = process.env.VENICE_WEB_JUDGE !== '0'
 export const judgeModel = process.env.VENICE_WEB_JUDGE_MODEL ?? 'qwen3-5-35b-a3b'
 export const judgeTimeoutMs = Number(process.env.VENICE_WEB_JUDGE_TIMEOUT ?? 45_000)
+
+/**
+ * Which chat route text models use: `agent` (default, `/agents/ad-hoc`) or
+ * `classic` (`/api/inference/chat`, the web app's ordinary chat). The classic
+ * route serves the model that was asked for and honours `temperature`,
+ * `top_p` and `max_tokens`, but keeps only the end of a long prompt
+ * (docs/PROTOCOL.md §2d).
+ */
+export const chatRoute = process.env.VENICE_WEB_CHAT_ROUTE === 'classic' ? 'classic' : 'agent'

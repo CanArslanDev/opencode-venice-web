@@ -111,6 +111,23 @@ Every model in `src/lib/models.mjs` answered "4719" and "red", including the one
 
 Only the latest user message's images are sent. In a tool loop that is the message that started the work, so the picture stays visible on every step; after the user's next message it is history and stays `[image]`.
 
+## 2d. The classic chat route
+
+`POST /api/inference/chat` is the route venice.ai's ordinary chat uses. The proxy can send every chat request there instead of `/agents/ad-hoc` with `VENICE_WEB_CHAT_ROUTE=classic` (`src/lib/classic.mjs`). The request is still built in the agent route's shape (tool emulation, reminders and image placement are text and work on both routes) and converted at send time.
+
+Differences from the agent route:
+
+* **Request.** `prompt` is a list of `{ role, content }` with plain strings, `systemPrompt` is a string (an object is rejected), images are data URLs in `imagePath` on their message (multipart is a 400), and `reasoning` is a boolean. `includeVeniceSystemPrompt: false` and `enableLargeContextChat: true` are always sent.
+* **Response.** One JSON object per line, not SSE, and the content type is `text/html` on a 200. `{"kind":"meta","servingModelId":…}` names the model that answers, `{"kind":"content","content":…,"reasoning_content":…}` carries the deltas. There is no terminal event; `classicReader()` turns a clean end into `response.completed` so `collectStream()` reads both routes the same way.
+* **Sampling.** `temperature` (0-2), `topP` and `maxResponseTokens` are honoured here; the agent route ignores them.
+* **No server-side agent loop**, so no hidden "Tool not found" steps (§4.7).
+* **Consecutive messages of one role**: only the last one is kept, the others are dropped silently. `mergeRuns()` joins them first, because the proxy's own requests are full of such runs (the request, then the format reminder).
+* **Long prompts**: the route keeps only the end of a prompt that is too long for it and says nothing. How much each model reads is not in the catalogue.
+
+Checked through the proxy on 2026-12-11 (`deepseek-v4-1-flash-free`): plain answer, streaming and an emulated `bash` tool call all pass on this route, and the stream names the model as `deepseek-v4-1-flash-uncensored`, Venice's current id for it. On the same account and day the agent route answered every chat request with `403 {"error":"creator_access_required"}`, and the classic route answered `400 {"error":"proOnlyModel"}` for `qwen3-5-35b-a3b` and `zai-org-glm-5.2`.
+
+Reported by @Vednix in PR #10 (measured 2026-11-25 with a Pro account, not yet repeated here): the agent route runs only a few of the free models itself and answers every other id with DeepSeek V4.1 Flash Uncensored, visible only in the finished message item's `model_id`; and the classic route reads about 40k tokens of the prompt on most models. The proxy now logs a warning whenever the model in the stream differs from the one asked for, on either route, so this shows up in `proxy.log`. The route stays opt-in until those numbers are confirmed, because a 40k window is small for an OpenCode session.
+
 ## 3. Inference response
 
 Newline-delimited SSE (`\n\n` separated `event:`/`data:` frames, `: keepalive` comments, `data: [DONE]` terminator) with `content-type: text/event-stream`. Event names seen:
