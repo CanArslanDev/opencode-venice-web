@@ -18,7 +18,8 @@
   requests to `/api/inference/chat`, the web app's ordinary chat route, instead
   of the agent route. It serves the model that was asked for, honours
   `temperature`, `top_p` and `max_tokens`, and has no hidden server-side tool
-  loop; it reads less of a long prompt. It also works on accounts where the
+  loop; it reads far less of a long prompt (the last 64,000 to 72,000
+  characters on a free account, measured 2026-12-11). It also works on accounts where the
   agent route answers `403 creator_access_required`. The proxy now warns in the
   log when Venice answers with another model than the one requested, and when
   the agent route compacted the prompt. The route and both findings come from

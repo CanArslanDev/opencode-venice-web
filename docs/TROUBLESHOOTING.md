@@ -233,7 +233,7 @@ The default (agent) route does not support them. The classic route does: start t
 
 ## `403 creator_access_required` on every chat request
 
-Venice refuses the agent route for this account. The classic route may still work: start the proxy with `VENICE_WEB_CHAT_ROUTE=classic`. If a model then answers `400 proOnlyModel`, that model needs a Pro plan; `deepseek-v4-1-flash-free` answered without one on 2026-12-11.
+Venice refuses the agent route for this account. The classic route may still work: start the proxy with `VENICE_WEB_CHAT_ROUTE=classic`. Expect short memory there: on a free account the route read only the last 64,000 to 72,000 characters of the conversation (measured 2026-12-11, `docs/PROTOCOL.md` §2d), so it suits short tasks, not long sessions. If a model then answers `400 proOnlyModel`, that model needs a Pro plan; `deepseek-v4-1-flash-free` answered without one on 2026-12-11.
 
 ## The log says `asked for X, Venice answered with Y`
 
