@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **`sync` keeps a proxy address on another machine.** A `baseURL` that points
+  at another host (the proxy on a server or VM) used to be overwritten with
+  `127.0.0.1` on every sync. It is now kept, and `sync --base-url <url>` sets
+  it. From @Vednix's work in #10.
+
 - **Prompt token estimate no longer counts base64 as text.**
   `usage.prompt_tokens` used to count the base64 of an attached image as text,
   so one screenshot came to hundreds of thousands of tokens. Images of the
