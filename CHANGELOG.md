@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- **Each model now runs on the route that really serves it.** Venice's agent
+  route answered all 19 catalogue models with DeepSeek V4.1 Flash Uncensored
+  (measured 2026-12-12), so picking another model changed nothing. Only
+  `deepseek-v4-1-flash-free` stays on the agent route; every other model goes
+  to the classic route, which served the model asked for.
+  `VENICE_WEB_CHAT_ROUTE=agent|classic` still forces one route. First reported
+  by @Vednix in #10.
+
+- **OpenCode gets the prompt size a model really reads.** The classic route
+  keeps only the end of a long prompt, about 32k tokens on most models, and
+  says nothing. Each classic-route model now carries its measured window and
+  `venice-web-sync` writes that as the context limit, so OpenCode compacts
+  before the start of the session is lost. Rerun `venice-web-sync` after
+  updating. `usage.prompt_tokens` now counts the tool list, which takes room
+  in the same window.
+
+- **Known limit of the classic route: caret patterns.** Venice rewrites
+  `^4[0-9]` in a model's output as `^1^[0-9]` there. The proxy cannot undo it
+  and now logs a warning when a reply carries that mark.
+  `deepseek-v4-1-flash-free` is not affected. `docs/PROTOCOL.md` §2d.
+
+- **Three models removed.** `zai-org-glm-4.6` and `e2ee-gpt-oss-120b-p` are
+  gone from Venice's catalogue (`modelNotFound`), and `gemma4-uncensored` was
+  answered by a credit-billed model.
+
+- **Judge default is `deepseek-v4-1-flash-free`.** The earlier default,
+  `qwen3-5-35b-a3b`, was answered by DeepSeek on the agent route all along, so
+  this keeps the judge that every measurement ran on.
+
+- **Stress runner works with OpenCode 1.19.** It passed `--standalone`, which
+  that version rejects, so every task failed within a second.
+
 - **`sync` keeps a proxy address on another machine.** A `baseURL` that points
   at another host (the proxy on a server or VM) used to be overwritten with
   `127.0.0.1` on every sync. It is now kept, and `sync --base-url <url>` sets

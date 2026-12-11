@@ -265,3 +265,13 @@ export function documentExtractionRequest(files, modelId) {
     reasoningMode: 'disabled',
   }
 }
+
+/**
+ * True when a classic-route reply carries the mark of Venice's citation
+ * renumbering. The route rewrites a caret, a number and an opening bracket in
+ * the model's output as a citation: `^4[0-9]` comes back as `^1^[0-9]`, the
+ * number replaced by a running index (measured 2026-12-12 on three models,
+ * docs/PROTOCOL.md §2d). The original number is lost, so this can only be
+ * reported, not repaired.
+ */
+export const hasRewrittenCaret = (text) => /\^\d+\^ ?\[/.test(String(text ?? ''))

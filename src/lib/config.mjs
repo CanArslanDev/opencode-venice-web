@@ -70,19 +70,22 @@ export const cloudflareRetryDelayMs = Math.max(0, Number(process.env.VENICE_WEB_
  * The judge: a second model call that decides whether a reply without tool
  * calls may end the turn (see emulate.mjs `buildJudgeRequest`). `VENICE_WEB_JUDGE=0`
  * turns it off; `VENICE_WEB_JUDGE_MODEL` picks the model (an empty value means the
- * request's own model). Qwen 3.5 35B A3B was the most accurate of four measured
- * candidates (docs/PROTOCOL.md §4.7). A judge that fails or times out never blocks
- * the reply.
+ * request's own model). The default is the model every judge measurement in
+ * docs/PROTOCOL.md §4.7 really ran on: the agent route answered the earlier
+ * default, `qwen3-5-35b-a3b`, with DeepSeek V4.1 Flash Uncensored. A judge that
+ * fails or times out never blocks the reply.
  */
 export const judgeEnabled = process.env.VENICE_WEB_JUDGE !== '0'
-export const judgeModel = process.env.VENICE_WEB_JUDGE_MODEL ?? 'qwen3-5-35b-a3b'
+export const judgeModel = process.env.VENICE_WEB_JUDGE_MODEL ?? 'deepseek-v4-1-flash-free'
 export const judgeTimeoutMs = Number(process.env.VENICE_WEB_JUDGE_TIMEOUT ?? 45_000)
 
 /**
- * Which chat route text models use: `agent` (default, `/agents/ad-hoc`) or
- * `classic` (`/api/inference/chat`, the web app's ordinary chat). The classic
- * route serves the model that was asked for and honours `temperature`,
+ * Forces one chat route for every text model: `agent` (`/agents/ad-hoc`) or
+ * `classic` (`/api/inference/chat`, the web app's ordinary chat). Unset, each
+ * model takes its own route (`routeFor()` in models.mjs): the agent route for
+ * the models Venice's agent really runs, the classic route for the rest. The
+ * classic route serves the model that was asked for and honours `temperature`,
  * `top_p` and `max_tokens`, but keeps only the end of a long prompt
  * (docs/PROTOCOL.md §2d).
  */
-export const chatRoute = process.env.VENICE_WEB_CHAT_ROUTE === 'classic' ? 'classic' : 'agent'
+export const chatRouteOverride = ['agent', 'classic'].includes(process.env.VENICE_WEB_CHAT_ROUTE) ? process.env.VENICE_WEB_CHAT_ROUTE : undefined

@@ -113,7 +113,7 @@ Only the latest user message's images are sent. In a tool loop that is the messa
 
 ## 2d. The classic chat route
 
-`POST /api/inference/chat` is the route venice.ai's ordinary chat uses. The proxy can send every chat request there instead of `/agents/ad-hoc` with `VENICE_WEB_CHAT_ROUTE=classic` (`src/lib/classic.mjs`). The request is still built in the agent route's shape (tool emulation, reminders and image placement are text and work on both routes) and converted at send time.
+`POST /api/inference/chat` is the route venice.ai's ordinary chat uses. The proxy sends every model there except the ones the agent route really runs (see below); `VENICE_WEB_CHAT_ROUTE=classic` sends all of them (`src/lib/classic.mjs`). The request is still built in the agent route's shape (tool emulation, reminders and image placement are text and work on both routes) and converted at send time.
 
 Differences from the agent route:
 
@@ -122,13 +122,35 @@ Differences from the agent route:
 * **Sampling.** `temperature` (0-2), `topP` and `maxResponseTokens` are honoured here; the agent route ignores them.
 * **No server-side agent loop**, so no hidden "Tool not found" steps (§4.7).
 * **Consecutive messages of one role**: only the last one is kept, the others are dropped silently. `mergeRuns()` joins them first, because the proxy's own requests are full of such runs (the request, then the format reminder).
-* **Long prompts**: the route keeps only the end of a prompt that is too long for it and says nothing. How much each model reads is not in the catalogue.
+* **Long prompts**: the route keeps only the end of a prompt that is too long for it and says nothing. How much each model reads is not in Venice's catalogue; the measured values are below.
 
 Checked through the proxy on 2026-12-11 (`deepseek-v4-1-flash-free`): plain answer, streaming and an emulated `bash` tool call all pass on this route, and the stream names the model as `deepseek-v4-1-flash-uncensored`, Venice's current id for it. On the same account and day the agent route answered every chat request with `403 {"error":"creator_access_required"}`, and the classic route answered `400 {"error":"proOnlyModel"}` for `qwen3-5-35b-a3b` and `zai-org-glm-5.2`.
 
 **How much of a long prompt is read** (2026-12-11, one request, free account, `deepseek-v4-1-flash-free`, reasoning off): a single user message of 960,325 characters with a random five-letter marker every 8,000 characters, followed by the question which markers are visible. The model listed exactly the last 8 of 120 markers, in order, with no invented codes, and answered in 4.6 s with HTTP 200. So the route kept between 64,000 and 72,000 characters from the end of the message (16k to 18k tokens by the proxy's `characters / 4` count) and dropped the rest without any error. The system prompt survived: the secret word placed there was returned. This is far below the catalogue's 524,288 tokens, and below the ~36k tokens PR #10 reports for the same model on a Pro account; whether the plan explains the difference is not known. For an OpenCode session that is very little room, so on this route long sessions lose their beginning.
 
-Reported by @Vednix in PR #10 (measured 2026-11-25 with a Pro account, not yet repeated here): the agent route runs only a few of the free models itself and answers every other id with DeepSeek V4.1 Flash Uncensored, visible only in the finished message item's `model_id`; and the classic route reads about 40k tokens of the prompt on most models. The proxy now logs a warning whenever the model in the stream differs from the one asked for, on either route, so this shows up in `proxy.log`. The route stays opt-in until those numbers are confirmed, because a 40k window is small for an OpenCode session.
+**Which route serves which model** (2026-12-12, Pro account, one "reply with one word" request per model and route). `GET /api/v2/agents/configuration_options` lists the models the agent route runs; of the free ones that is DeepSeek V4.1 Flash Uncensored, DeepSeek V4.1 Flash and GLM 5.3 Flash. The agent route answered all 19 ids of the catalogue at that date with `deepseek-v4-1-flash-uncensored` (the finished message item's `model_id`), with HTTP 200 and no warning. The classic route answered 16 of them with the model asked for; `zai-org-glm-4.6` and `e2ee-gpt-oss-120b-p` came back `400 modelNotFound`, and `gemma4-uncensored` was answered by `glm-5-3-flash-uncensored`, a credit-billed model. None of those three is in `GET /api/app/models` any more, so they were removed. @Vednix reported the same routing in PR #10 (2026-11-25).
+
+The proxy therefore picks the route per model (`routeFor()` in `src/lib/models.mjs`): `deepseek-v4-1-flash-free` takes the agent route, every other model the classic route. `VENICE_WEB_CHAT_ROUTE=agent|classic` forces one route for all. The log warns whenever the model in the stream differs from the one asked for, on either route.
+
+**How much each model reads on its route** (2026-12-12, Pro account, same 960k-character marker prompt, one request per model). The classic route keeps the end of the prompt and drops the rest without an error; `window` in the catalogue is the measured value in the proxy's tokens (characters / 4), rounded down, and it is what `sync` gives OpenCode as the context limit.
+
+| Model | Read from the end | `window` |
+| --- | --- | --- |
+| `deepseek-v4-1-flash-free` (agent route) | all 960k characters | not set |
+| `zai-org-glm-5.2` | all 960k characters (longer prompts not tried) | 240000 |
+| `qwen-3-8-27b` | 536k characters | 130000 |
+| `qwen3-6-27b`, `qwen3-5-35b-a3b`, `venice-uncensored-1-2`, `google-gemma-4-31b-it`, `google-gemma-4-26b-a4b-it`, `aion-labs-aion-3-0`, `aion-labs-aion-3-0-mini`, `deepseek-ai-DeepSeek-V3.2`, `e2ee-qwen3-8-27b`, `e2ee-gemma-4-26b-a4b-uncensored-p` | 136k characters | 32000 |
+| `e2ee-qwen3-6-35b-a3b` | 72k characters | 16000 |
+| `e2ee-qwen-2-5-7b-p` | 32k characters | 6000 |
+| `e2ee-qwen3-vl-30b-a3b-p` | 96k characters read whole; 128k and more answer `413 userPromptTooLong` | 22000 |
+
+Markers sat every 8,000 characters, so each figure is exact to that step. `deepseek-v4-1-flash-free` on the classic route read 136k characters on this account and 64k to 72k on the free account the day before, so the window depends on the plan; the values above are from a Pro account. `aion-labs-aion-3-0` did not answer the 960k prompt within 120 s three times and was measured with 240k characters.
+
+The system prompt is kept whole and counts against the same window: with a 100k-character system prompt, `qwen3-5-35b-a3b` read both ends of the system prompt and only the last 40k to 48k characters of the user message. That matters here because the proxy writes the tool list into the system prompt: a first OpenCode request with 10 tools carried 24k characters of messages and 21k of tools and went upstream with a 47k-character system prompt. `usage.prompt_tokens` counts the tool list for that reason. A 32000 window therefore leaves roughly 20k tokens for the conversation itself, and `e2ee-qwen-2-5-7b-p` cannot hold OpenCode's own prompt at all; it is only useful for plain chat requests.
+
+**Caret patterns are rewritten** (2026-12-12, `qwen3-5-35b-a3b`, `zai-org-glm-5.2` and `deepseek-v4-1-flash-free`, identical on all three). The classic route treats a caret, a number and an opening bracket in the model's output as a citation and renumbers it: asked to repeat `/^4[0-9][0-9]$/`, every model's stream carried `/^1^[0-9][0-9]$/`; `^12[a]` became `^2^[a]`, `^4 [a]` became `^1^ [a]`, and `{"pattern":"^5[0-9]{2}$"}` became `{"pattern":"^6^[0-9]{2}$"}`, the number being a running index per distinct value. `x^4[a]`, `^4(a)`, `[^4]` and `^a[0-9]` came back unchanged, and the agent route returned the same line untouched. The request already sends `webEnabled: false`; no flag that turns this off is known. The original number is gone, so the proxy cannot repair it: it logs `the classic route rewrote a caret pattern` (`hasRewrittenCaret()`). In practice this breaks regexes such as `^4[0-9][0-9]$` in files a classic-route model writes; the stress task `log-analysis-de` fails for that reason.
+
+**Images on the classic route** (2026-12-12): all 15 classic-route models named the colour of a plain 64x64 PNG correctly for blue, green and yellow (3 of 3 each), so `vision: true` stays on all of them.
 
 ## 3. Inference response
 
@@ -221,13 +243,15 @@ Judge measurement: 29 labelled turn endings from real sessions (13 early stops, 
 
 | Judge model | Correct (1 run) | Missed stops | Needless retries | Median |
 | --- | --- | --- | --- | --- |
-| `qwen3-5-35b-a3b` (default) | 27/29 | 1 | 1 | 1.6 s |
+| `qwen3-5-35b-a3b` | 27/29 | 1 | 1 | 1.6 s |
 | `zai-org-glm-5.2` | 25/29 | 1 | 3 | 1.6 s |
 | `deepseek-v4-1-flash-free` | 24/29 | 2 | 3 | 1.5 s |
 | `kimi-k2-5` | 24/29 | 2 | 3 | 2.0 s |
 | old word lists | 16/29 | 13 | 0 | - |
 
 Over 3 more runs Qwen scored 76/87 (4 missed stops, 7 needless retries; all translated cases right in 17 of 18). Most disagreements are borderline labels (a summary that ends with "two notes remain", an honest "1 test still fails" report). A needless retry costs one upstream call: `preferAnswer()` keeps the first answer when the retry is not better.
+
+Read this table with §2d in mind: every row was sent over the agent route, which answers each of these ids with DeepSeek V4.1 Flash Uncensored (seen for all catalogue ids on 2026-12-12; the stream's `model_id` was not recorded when the table was made). The rows are then most likely four runs of one model, and the spread between them is run-to-run variance, not a difference between models. The judge default is therefore `deepseek-v4-1-flash-free` on the agent route, the model these numbers came from; a judge that really is Qwen or GLM, on the classic route, has not been measured.
 
 Replaying the real conversations up to the 9 points where the model stopped (twice each, tool calls not executed): the new proxy continued at **18/18**, the previous build at 15/18; no reply leaked JSON.
 

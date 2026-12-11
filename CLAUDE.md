@@ -15,10 +15,10 @@ src/login.mjs                 browser-cookie login CLI
 src/sync.mjs                  writes the OpenCode provider into opencode.json
 src/doctor.mjs                diagnostics
 src/lib/config.mjs            paths, endpoints, tunables (all env-overridable)
-src/lib/models.mjs            free web model catalogue
+src/lib/models.mjs            free web model catalogue, per-model chat route and measured prompt windows
 src/lib/venice.mjs            session file, Clerk JWT, attestation, upstream fetch
 src/lib/curl.mjs              curl transport for the inference host (Cloudflare blocks Node's fetch there)
-src/lib/classic.mjs           classic chat route (`VENICE_WEB_CHAT_ROUTE=classic`): request conversion, line-JSON stream reader (pure)
+src/lib/classic.mjs           classic chat route (every model but DeepSeek V4.1 Flash): request conversion, line-JSON stream reader (pure)
 src/lib/imagegen.mjs          image generation/editing: agent instructions, image event reader (pure)
 src/lib/emulate.mjs           tool-call emulation: prompt, envelope parser, SSE reader, translation, retry heuristics
 src/lib/server.mjs            routing + live chunk translation (reasoning, keepalive) + retry logic
@@ -87,7 +87,7 @@ VENICE_WEB_DUMP=/tmp/req.json node src/proxy.mjs
 
 ## Changing the model catalogue
 
-`src/lib/models.mjs` is curated to `usesCredits: false` web models only. Credit-billed models are excluded because the agent endpoint may silently serve a different (free) model for them. After editing, rerun `node src/sync.mjs` so the OpenCode config picks up the new list.
+`src/lib/models.mjs` is curated to `usesCredits: false` web models only (`GET /api/app/models`). The agent route runs only the models in `GET /api/v2/agents/configuration_options` and answers every other id with DeepSeek, so a model gets `route: 'agent'` only when the stream's `model_id` matches; everything else goes to the classic route and needs a measured `window` (marker prompt, `docs/PROTOCOL.md` §2d), because that route drops the start of a long prompt silently. After editing, rerun `node src/sync.mjs` so the OpenCode config picks up the new list.
 
 ## Version pins
 

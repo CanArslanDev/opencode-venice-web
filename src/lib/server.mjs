@@ -10,7 +10,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
-import { apiBase, chatRoute, debug, dumpFile, host, judgeEnabled, judgeModel, judgeTimeoutMs, port, providerID } from './config.mjs'
+import { apiBase, chatRouteOverride, debug, dumpFile, host, judgeEnabled, judgeModel, judgeTimeoutMs, port, providerID } from './config.mjs'
 import {
   applyFallback,
   buildJudgeRequest,
@@ -33,8 +33,8 @@ import {
   writtenAfterNativeCall,
   NATIVE_LOOP_GAVE_UP,
 } from './emulate.mjs'
-import { MODELS, servedAnother } from './models.mjs'
-import { CLASSIC_PATH, classicReader, samplingOptions, toClassicRequest } from './classic.mjs'
+import { MODELS, routeFor, servedAnother } from './models.mjs'
+import { CLASSIC_PATH, classicReader, hasRewrittenCaret, samplingOptions, toClassicRequest } from './classic.mjs'
 import { debugRaw, log, preview, warn } from './log.mjs'
 import { deepStripNulls, repairJsonControlChars } from './sanitize.mjs'
 import { AGENT_IMAGE_PATH, INFERENCE_PATH, SignInError, loadSession, resetSessionCache, upstreamChat } from './venice.mjs'
@@ -264,9 +264,10 @@ async function askJudge(body, message, signal) {
   const model = judgeModel || body.model
   const timeout = AbortSignal.timeout(judgeTimeoutMs)
   try {
+    const route = routeFor(model, chatRouteOverride)
     const response = await sendChat(
       buildJudgeRequest(body, message, model),
-      { route: chatRoute, images: [] },
+      { route, images: [] },
       signal ? AbortSignal.any([signal, timeout]) : timeout,
     )
     if (!response.ok) {
@@ -274,7 +275,7 @@ async function askJudge(body, message, signal) {
       warn(`  ~ judge: HTTP ${response.status}, keeping the reply`)
       return null
     }
-    const collected = collectStream(response.body, { emulatedTools: true, route: chatRoute }, () => null)
+    const collected = collectStream(response.body, { emulatedTools: true, route }, () => null)
     let step
     do step = await collected.next()
     while (!step.done)
@@ -404,6 +405,9 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
 
   if (!state.terminal) throw new Error('the Venice stream ended before response.completed')
   if (servedAnother(body.model, state.servedModel)) warn(`   ~ asked for ${body.model}, Venice answered with ${state.servedModel}`)
+  if (mapping.route === 'classic' && hasRewrittenCaret(state.text || state.answer)) {
+    warn(`   ~ the classic route rewrote a caret pattern in the reply of ${body.model} ("^4[" comes back as "^1^["): a regex in it may be wrong`)
+  }
   if (state.compacted) {
     warn(`   ~ Venice compacted the prompt of ${body.model} (${state.compacted.originalTokens ?? '?'} estimated tokens, summary of ${state.compacted.summaryChars} characters)`)
   }
@@ -427,7 +431,7 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
     }
   }
 
-  const prompt = promptTokens(body.messages)
+  const prompt = promptTokens(body.messages, body.tools)
   const completion = countTokens(contentForUsage) + countTokens(state.reasoning)
   yield chunk({}, finish, {
     usage: { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion },
@@ -580,7 +584,7 @@ async function handleImageEdits(req, res) {
 async function handleChat(req, res) {
   const body = await readJson(req)
   const mapping = toVeniceRequest(body)
-  mapping.route = chatRoute
+  mapping.route = routeFor(body.model, chatRouteOverride)
   // honoured on the classic route only; the agent route ignores them
   mapping.sampling = samplingOptions(body, MODELS[body.model])
 
