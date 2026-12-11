@@ -223,9 +223,31 @@ What the stream shows (debug mode logs it): one `veniceai:tool_call_generation` 
 | 2-3 | a few | the model recovered and sent a proper envelope |
 | 10 (Venice's cap) | 12 of 86 replies | gave up without the result, every time |
 
-Fix: `collectStream()` stops reading once a response starts a 4th step (`SERVER_LOOP_STEPS = 3`), and the request is sent again with `NATIVE_CALL_REMINDER` ("your tools work; the only way to call a tool is `tool_calls`"). It counts as a format retry; the last allowed retry runs to the end so the turn always gets an answer. Format retries and judge checks now have separate budgets (2 each): with a shared budget, two format retries used it up and the last reply reached the user without the judge seeing it. The judge also treats "my tools are unavailable" as `stopped_early` when the tool results it sees worked.
+Fix: `collectStream()` stops reading once a response starts a 4th step (`SERVER_LOOP_STEPS = 3`), and the request is sent again with `NATIVE_CALL_REMINDER` ("your tools work; the only way to call a tool is `tool_calls`"). It counts as a format retry. (Superseded 2026-12-10, see "Reasoning mode and native calls" below: the stop is now at the first step and no retry runs to the end.) Format retries and judge checks now have separate budgets (2 each): with a shared budget, two format retries used it up and the last reply reached the user without the judge seeing it. The judge also treats "my tools are unavailable" as `stopped_early` when the tool results it sees worked.
 
 Measured on the two tasks that triggered it (OpenCode, 6 runs each): before, 2 of 8 and 2 of 12 runs ended with a "tools are broken" answer and the result only came after "Sonucu söyle."; after, 12 of 12 delivered the result in the final message, with 10 loops stopped and retried along the way.
+
+#### Reasoning mode and native calls (2026-12-10)
+
+The 3-step allowance still let "tools are down" answers through, in two ways. A response with 1-3 hidden steps was never flagged, so the model's reply to "Tool not found" went to the judge, which cannot see the hidden steps and often ruled it `finished`. And the last retry ran Venice's loop to all 10 steps, and its "tools are down" answer beat the empty stopped-loop message in `preferAnswer()`.
+
+The trigger is the thinking mode. OpenCode, `deepseek-v4-1-flash-free`, 8-12 rounds of 3-5 parallel `shell` calls (python heredocs, curl of large HTML pages):
+
+| `reasoningMode` | Requests | Responses with native calls |
+| --- | --- | --- |
+| `disabled` (no `reasoning_effort`) | 59 | 0 |
+| `enabled` (`reasoning_effort: high`) | ~30 | about half, from the 4th-5th tool batch on |
+
+A real user log (`medium`/`high` variants) showed 62 of 307 requests looping, with several "tool layer is down" answers delivered. Captured streams: a normal reply has no `veniceai:tool_call_generation` item at all, and every `in_progress` event named a tool.
+
+Now:
+
+- `collectStream()` stops at the first `in_progress` that names a tool, before Venice answers it; a step that names nothing is stopped at the second step (`SERVER_LOOP_STEPS = 1`). Every attempt, the last one included, is stopped this way.
+- A retry after a native-call loop is sent with `reasoningMode: 'disabled'` (`retryRequest()`), and so is every later retry of that turn.
+- A reply written after a hidden step that has no valid tool call is discarded (`writtenAfterNativeCall()`), never forwarded or judged.
+- If every attempt looped, the turn ends with `NATIVE_LOOP_GAVE_UP`, which says the tools work and asks for "continue". It lands in the history, so it must never say the tools are broken.
+
+Trade-off: a response that would have recovered by itself after 1-2 hidden steps (the "2-3, a few" row above) is now cut and retried instead. The retry runs without reasoning and took 1-6 s in testing, less than the hidden steps it replaces (10-30 s for a 4-step loop). Measured with `reasoning_effort: high` after the change (3 parallel OpenCode sessions, same task): 11 native-call loops in 37 requests, every one cut at the first step and recovered by the first retry; no reply was discarded, no turn needed `NATIVE_LOOP_GAVE_UP`, and no "tools are down" answer reached the client. All 3 sessions finished the task.
 
 #### "Done" without the result
 

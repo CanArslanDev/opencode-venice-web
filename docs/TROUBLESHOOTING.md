@@ -141,12 +141,20 @@ Watch it in the log:
 A long task that ends with "the tools are not responding / Tool not found" while the
 earlier tool calls clearly worked is Venice's own agent loop: the model called a tool
 with native function calling, Venice could not run it and fed back "Tool not found".
-The proxy stops such a response after 3 internal steps and asks again:
+It happens with a reasoning variant (`medium`, `high`): the thinking mode is what
+produces native calls. The proxy stops such a response at the first native call,
+before Venice answers it, and asks again with reasoning off:
 
 ```
-  ~ venice tool loop stopped after 4 steps (native calls: bash, read)
+  ~ venice tool loop stopped after 1 steps (native calls: shell)
   ~ venice tool loop, retrying...
+  ~ retry improved the reply
 ```
+
+If a session still says its tools are down, the message is usually an old one in
+the history that the model keeps copying (sessions from before this fix). Start a
+new session. If every attempt of a turn loops, the proxy answers with a note that
+the tools work and that "continue" tries again.
 
 `VENICE_WEB_DEBUG=1` writes every attempt, its step count and the native call names
 to `debug.log`.

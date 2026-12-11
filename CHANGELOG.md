@@ -14,6 +14,10 @@
   tool batch on, with a "tools are unavailable" answer reaching the user; after
   the change every loop was recovered by the first retry (~3-8 s) and no such
   answer got through. With reasoning off: 0 loops in 59 requests.
+  The proxy now stops a response at the first native call, before Venice answers
+  "Tool not found" (it used to let 3 hidden steps run, 10-30 s), on every attempt.
+  If every attempt of a turn loops, the answer says the tools work and that
+  "continue" tries again, instead of an empty reply.
 
 - **Image generation and editing**: `POST /v1/images/generations` and
   `POST /v1/images/edits` in OpenAI's shape, on the free web models

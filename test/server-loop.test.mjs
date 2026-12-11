@@ -1,7 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { collectStream } from '../src/lib/server.mjs'
-import { NATIVE_CALL_REMINDER, preferAnswer, serverLoopMessage, shouldRetry } from '../src/lib/emulate.mjs'
+import {
+  NATIVE_CALL_REMINDER,
+  NATIVE_LOOP_GAVE_UP,
+  preferAnswer,
+  retryRequest,
+  serverLoopMessage,
+  shouldRetry,
+  writtenAfterNativeCall,
+} from '../src/lib/emulate.mjs'
 
 const sse = (events, { close = true } = {}) => {
   const text = events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('')
@@ -41,23 +49,33 @@ async function drain(generator) {
 const mapping = { emulatedTools: true, request: { modelId: 'm' } }
 const chunk = (delta) => ({ delta })
 
-test('collectStream stops a Venice tool loop past three steps', async () => {
+test('collectStream stops at the first native call, before Venice answers "Tool not found"', async () => {
   const events = [...step(0), ...step(1), ...step(2), ...step(3), ...step(4), ...message(5, 'gave up')]
   const { body, wasCancelled } = sse(events, { close: false })
   const state = await drain(collectStream(body, mapping, chunk, { stopServerLoop: true }))
   assert.equal(state.serverLoop, true)
-  assert.equal(state.steps.size, 4)
+  assert.equal(state.steps.size, 1)
   assert.deepEqual([...state.nativeTools], ['bash'])
   assert.equal(state.text, '')
   assert.equal(wasCancelled(), true)
 })
 
-test('collectStream lets a short recovery through', async () => {
-  const events = [...step(0), ...step(1), ...message(2, '{"content":"","status":"continue","tool_calls":[]}')]
+test('collectStream stops at the second step when the first named no tool', async () => {
+  const nameless = (n) => step(n).map((event) => (event.detected_tools ? { ...event, detected_tools: [] } : event))
+  const events = [...nameless(0), ...nameless(1), ...message(2, 'gave up')]
+  const state = await drain(collectStream(sse(events).body, mapping, chunk, { stopServerLoop: true }))
+  assert.equal(state.serverLoop, true)
+  assert.equal(state.steps.size, 2)
+  assert.equal(state.text, '')
+})
+
+test('collectStream leaves a normal reply alone', async () => {
+  const events = message(0, '{"content":"","status":"continue","tool_calls":[{"name":"read","arguments":{}}]}')
   const state = await drain(collectStream(sse(events).body, mapping, chunk, { stopServerLoop: true }))
   assert.equal(state.serverLoop, false)
   assert.equal(state.terminal, true)
-  assert.match(state.text, /status/)
+  assert.equal(state.steps.size, 0)
+  assert.match(state.text, /tool_calls/)
 })
 
 test('collectStream reads a loop to the end when stopping is off (last retry)', async () => {
@@ -79,4 +97,37 @@ test('preferAnswer: any real reply beats a stopped loop', () => {
   const answer = { content: 'Toplam 20', tool_calls: null, sawEnvelope: true }
   assert.equal(preferAnswer(answer, serverLoopMessage()), true)
   assert.equal(preferAnswer(serverLoopMessage(), answer), false)
+})
+
+const afterLoop = { steps: new Set(['tcg_agent-node:llm:0']), nativeTools: new Set(['shell']) }
+const clean = { steps: new Set(), nativeTools: new Set() }
+const call = { id: 'c', type: 'function', function: { name: 'shell', arguments: '{"command":"ls"}' } }
+
+test('writtenAfterNativeCall: an answer written after "Tool not found" is discarded', () => {
+  const gaveUp = { content: 'Tool layer is down again', tool_calls: null, sawEnvelope: true, status: 'done', problems: [] }
+  assert.equal(writtenAfterNativeCall(gaveUp, afterLoop), true)
+  // the same answer without a hidden step is an ordinary answer
+  assert.equal(writtenAfterNativeCall(gaveUp, clean), false)
+})
+
+test('writtenAfterNativeCall: a recovery with valid tool calls is kept, an invalid one is not', () => {
+  assert.equal(writtenAfterNativeCall({ tool_calls: [call], problems: [] }, afterLoop), false)
+  assert.equal(writtenAfterNativeCall({ tool_calls: [call], problems: ['there is no tool named "bash"'] }, afterLoop), true)
+})
+
+test('retryRequest: reasoning goes off after a native-call loop, and only then', () => {
+  const request = { modelId: 'm', messages: [], reasoningMode: 'enabled' }
+  const off = retryRequest(request, NATIVE_CALL_REMINDER, { nativeLoop: true })
+  assert.equal(off.reasoningMode, 'disabled')
+  assert.equal(off.messages.at(-1).role, 'user')
+  assert.match(off.messages.at(-1).content.at(-1).text, /tools work/)
+  assert.equal(retryRequest(request, 'x').reasoningMode, 'enabled')
+  // the client's request is not mutated
+  assert.equal(request.reasoningMode, 'enabled')
+  assert.equal(request.messages.length, 0)
+})
+
+test('NATIVE_LOOP_GAVE_UP does not tell the model its tools are broken', () => {
+  assert.doesNotMatch(NATIVE_LOOP_GAVE_UP, /not found|down|broken|unavailable/i)
+  assert.match(NATIVE_LOOP_GAVE_UP, /tools work/i)
 })
