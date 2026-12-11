@@ -17,6 +17,28 @@ import { MODELS } from './models.mjs'
 import { readLenient } from './lenient-json.mjs'
 import { repairJsonControlChars } from './sanitize.mjs'
 
+/** A request the proxy cannot serve as sent: answered with HTTP 400, never retried upstream. */
+export class RequestError extends Error {
+  constructor(message, code = 'invalid_request') {
+    super(message)
+    this.name = 'RequestError'
+    this.status = 400
+    this.code = code
+  }
+}
+
+/**
+ * What `tool_choice` demands: `true` for `required`, a function name for
+ * `{type:'function', function:{name}}`, `null` when no call is required.
+ */
+export function requiredToolChoice(body) {
+  if (!body?.tools?.length) return null
+  const choice = body.tool_choice
+  if (choice === 'required') return true
+  if (choice && typeof choice === 'object' && typeof choice.function?.name === 'string') return choice.function.name
+  return null
+}
+
 /**
  * Instruction appended to the system prompt. Small models obey a short, blunt
  * format instruction far more reliably than a long one; the wording below was
@@ -92,6 +114,13 @@ export const EMPTY_RETRY_REMINDER =
 /** Sent when the reply looked like an envelope but could not be read. */
 export const BROKEN_ENVELOPE_REMINDER =
   'your last reply was not valid JSON, so its tool calls could not be executed. Send it again as exactly one valid JSON object: {"content":"...","status":"...","tool_calls":[{"name":"...","arguments":{...}}]}, closing every object and escaping quotes and line breaks inside strings.'
+
+/** Sent when the client set `tool_choice` to `required` or to one function and the reply called none. */
+export function requiredToolReminder(name) {
+  return name
+    ? `this request requires a tool call: call the "${name}" tool now in tool_calls with "status":"continue". Do not answer in content instead.`
+    : 'this request requires a tool call: call one of the available tools now in tool_calls with "status":"continue". Do not answer in content instead.'
+}
 
 /** Sent when the model said it is not finished but called no tool. */
 export const CONTINUE_REMINDER =
@@ -202,7 +231,7 @@ export const EMPTY_MARKER = '(empty reply)'
  * @param {{ message: {tool_calls: unknown[]|null, content: string, sawEnvelope: boolean, brokenEnvelope?: boolean, status?: string, problems?: string[]}, lastRole?: string, available?: string[] }} input
  * @returns {{ retry: boolean, reason?: string, reminder?: string, judge?: boolean }}
  */
-export function shouldRetry({ message, lastRole, available = [] }) {
+export function shouldRetry({ message, lastRole, available = [], required = null }) {
   if (message.serverLoop) return { retry: true, reason: 'venice tool loop', reminder: NATIVE_CALL_REMINDER }
   if (isEmptyAnswer(message) && !message.brokenEnvelope) {
     return { retry: true, reason: 'empty reply', reminder: EMPTY_RETRY_REMINDER }
@@ -217,6 +246,10 @@ export function shouldRetry({ message, lastRole, available = [] }) {
       reason: `invalid tool call (${message.problems.join('; ')})`,
       reminder: invalidCallReminder(message.problems, available),
     }
+  }
+  if (required && !message.tool_calls) {
+    const name = required === true ? null : required
+    return { retry: true, reason: `tool_choice requires ${name ? `a ${name} call` : 'a tool call'}`, reminder: requiredToolReminder(name) }
   }
   if (message.tool_calls) return { retry: false }
   if (message.status === 'continue') {
@@ -420,13 +453,35 @@ export function imageFromDataUrl(url) {
   return imageFromBytes(match[1], Buffer.from(match[3], 'base64'))
 }
 
+/**
+ * Whether the bytes start like a PNG, JPEG, GIF or WebP file. Venice answers
+ * anything else with a bare "Stream error" event, so it is refused here with a
+ * reason instead. The format is not matched to the declared type: a JPEG sent
+ * as image/png is common and reads fine upstream.
+ */
+export function looksLikeImage(data) {
+  const starts = (bytes, offset = 0) => data.length >= offset + bytes.length && bytes.every((byte, index) => data[offset + index] === byte)
+  return (
+    starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) || // PNG
+    starts([0xff, 0xd8, 0xff]) || // JPEG
+    starts([0x47, 0x49, 0x46, 0x38]) || // GIF8
+    (starts([0x52, 0x49, 0x46, 0x46]) && starts([0x57, 0x45, 0x42, 0x50], 8)) // RIFF....WEBP
+  )
+}
+
 /** `{ mediaId, mimeType, data }` for raw image bytes, or null for an unknown type or no bytes. */
 export function imageFromBytes(type, data) {
   const mimeType = String(type ?? '').split(';')[0].trim().toLowerCase()
-  if (!IMAGE_TYPES.has(mimeType) || !data?.length) return null
+  if (!IMAGE_TYPES.has(mimeType) || !data?.length || !looksLikeImage(data)) return null
   const hex = createHash('sha256').update(data).digest('hex')
   const mediaId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
   return { mediaId, mimeType, data }
+}
+
+/** A `data:image/<supported>;base64,` URL, whatever its bytes are. */
+function isImageDataUrl(url) {
+  const match = /^data:([^;,]+)(?:;[^;,]*)*;base64,/s.exec(typeof url === 'string' ? url : '')
+  return !!match && IMAGE_TYPES.has(match[1].trim().toLowerCase())
 }
 
 /**
@@ -439,7 +494,12 @@ export function splitImages(content) {
   const images = []
   const rest = []
   for (const part of content) {
-    const image = images.length < MAX_IMAGES ? imageFromDataUrl(imageUrlOf(part)) : null
+    const url = imageUrlOf(part)
+    const decoded = imageFromDataUrl(url)
+    if (!decoded && isImageDataUrl(url)) {
+      throw new RequestError('an attached image could not be read: send a base64 data URL of a PNG, JPEG, WebP or GIF')
+    }
+    const image = images.length < MAX_IMAGES ? decoded : null
     if (!image) {
       rest.push(part)
       continue
@@ -481,10 +541,14 @@ function safeJson(value) {
  * @returns {{ request: object, toolNames: Set<string>, toolSchemas: Map<string, object>, emulatedTools: boolean, images: {mediaId: string, mimeType: string, data: Buffer}[] }}
  */
 export function toVeniceRequest(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new RequestError('the request body must be a JSON object')
   if (!MODELS[body.model]) {
-    throw new Error(`unknown model: ${body.model}. Known: ${Object.keys(MODELS).join(', ')}`)
+    throw new RequestError(`unknown model: ${body.model}. Known: ${Object.keys(MODELS).join(', ')}`, 'model_not_found')
   }
-  if (!Array.isArray(body.messages) || body.messages.length === 0) throw new Error('messages must not be empty')
+  if (!Array.isArray(body.messages) || body.messages.length === 0) throw new RequestError('messages must be a non-empty array')
+  if (body.messages.some((message) => !message || typeof message !== 'object' || typeof message.role !== 'string')) {
+    throw new RequestError('every message must be an object with a role')
+  }
 
   let tools = body.tool_choice === 'none' ? [] : (body.tools ?? [])
   const direct = tools.filter((tool) => tool?.function?.name && !WRAPPER_TOOLS.has(tool.function.name))
@@ -492,7 +556,7 @@ export function toVeniceRequest(body) {
 
   const names = new Set()
   for (const tool of tools) {
-    if (tool?.type !== 'function' || !tool.function?.name) throw new Error('only function tools are supported')
+    if (tool?.type !== 'function' || !tool.function?.name) throw new RequestError('only function tools with a name are supported')
     names.add(tool.function.name)
   }
 
