@@ -5,6 +5,7 @@ import {
   NATIVE_CALL_REMINDER,
   NATIVE_LOOP_GAVE_UP,
   preferAnswer,
+  repeatAfterLoop,
   retryRequest,
   serverLoopMessage,
   shouldRetry,
@@ -78,7 +79,7 @@ test('collectStream leaves a normal reply alone', async () => {
   assert.match(state.text, /tool_calls/)
 })
 
-test('collectStream reads a loop to the end when stopping is off (last retry)', async () => {
+test('collectStream reads a loop to the end when stopping is off', async () => {
   const events = [...step(0), ...step(1), ...step(2), ...step(3), ...step(4), ...message(5, 'gave up')]
   const state = await drain(collectStream(sse(events).body, mapping, chunk, { stopServerLoop: false }))
   assert.equal(state.serverLoop, false)
@@ -130,4 +131,15 @@ test('retryRequest: reasoning goes off after a native-call loop, and only then',
 test('NATIVE_LOOP_GAVE_UP does not tell the model its tools are broken', () => {
   assert.doesNotMatch(NATIVE_LOOP_GAVE_UP, /not found|down|broken|unavailable/i)
   assert.match(NATIVE_LOOP_GAVE_UP, /tools work/i)
+})
+
+test('repeatAfterLoop: a judge retry cut off by a native call is sent again, twice at most', () => {
+  const judge = { retry: true, reason: 'judge: stopped_early', reminder: 'x' }
+  assert.equal(repeatAfterLoop(judge, serverLoopMessage(), 0), true)
+  assert.equal(repeatAfterLoop(judge, serverLoopMessage(), 1), true)
+  assert.equal(repeatAfterLoop(judge, serverLoopMessage(), 2), false)
+  // a judge retry that simply did not improve the reply still ends the turn
+  assert.equal(repeatAfterLoop(judge, { content: 'same', tool_calls: null }, 0), false)
+  // format retries come back through shouldRetry() and keep their own budget
+  assert.equal(repeatAfterLoop({ retry: true, reason: 'venice tool loop' }, serverLoopMessage(), 0), false)
 })

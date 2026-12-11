@@ -145,6 +145,24 @@ export function retryRequest(request, reminder, { nativeLoop = false } = {}) {
 }
 
 /**
+ * True when a retry the judge asked for was cut off by a native call and should
+ * be sent once more. Without this the turn ended there, with the answer the
+ * judge had just turned down; the repeat goes out with reasoning off
+ * (`retryRequest()`), which is what stops the native calls. Format retries need
+ * no repeat: `shouldRetry()` raises them again on its own.
+ *
+ * @param {{ reason: string }} decision the decision the cut-off retry was sent for
+ * @param {{ serverLoop?: boolean }} retryMessage the reply of that retry
+ * @param {number} repeats repeats already used in this turn
+ */
+export function repeatAfterLoop(decision, retryMessage, repeats = 0) {
+  return !!retryMessage?.serverLoop && decision.reason.startsWith('judge:') && repeats < MAX_LOOP_REPEATS
+}
+
+/** One repeat per judge check (the judge runs at most twice in a turn). */
+const MAX_LOOP_REPEATS = 2
+
+/**
  * Shown when every attempt of a turn looped on native calls. It must not say the
  * tools are broken: it lands in the history, and the model copies it.
  */

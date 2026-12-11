@@ -20,6 +20,7 @@ import {
   parseJudgeVerdict,
   parseToolReply,
   preferAnswer,
+  repeatAfterLoop,
   retryRequest,
   serverLoopMessage,
   shouldRetry,
@@ -319,8 +320,14 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
     // they were shared, two format retries used everything up and the answer the
     // last retry produced reached the user without the judge ever seeing it
     // (a made-up "the tools all returned Tool not found", 2026-11-05).
+    // a judge retry that Venice's tool loop cut off is sent once more (now
+    // without reasoning) instead of ending the turn with the answer the judge
+    // turned down
+    let pending = null
+    let loopRepeats = 0
     for (;;) {
-      let decision = shouldRetry({ message, lastRole: last?.role, available })
+      let decision = pending ?? shouldRetry({ message, lastRole: last?.role, available })
+      pending = null
       if (decision.judge) {
         if (!judgeEnabled || judged >= 2) break
         judged++
@@ -353,7 +360,10 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
           log('  ~ retry improved the reply')
         } else {
           log('  ~ retry did not improve the reply, keeping the first')
-          if (decision.reason.startsWith('judge:')) break
+          if (repeatAfterLoop(decision, retryMessage, loopRepeats)) {
+            loopRepeats++
+            pending = decision
+          } else if (decision.reason.startsWith('judge:')) break
         }
       } catch (error) {
         warn('  ~ retry failed:', error.message)
