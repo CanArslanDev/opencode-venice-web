@@ -38,6 +38,19 @@ export const MODELS = {
 /** Default model, used by the installer and `sync --default`. */
 export const DEFAULT_MODEL = 'deepseek-v4-1-flash-free'
 
+/**
+ * Ids Venice renamed: what the proxy still calls a model -> the id Venice
+ * reports for it in the stream (`deepseek-v4-1-flash-free` answered as
+ * `deepseek-v4-1-flash-uncensored` on 2026-12-11). Used so the served-model
+ * check does not warn about a rename.
+ */
+export const MODEL_ALIASES = {
+  'deepseek-v4-1-flash-free': 'deepseek-v4-1-flash-uncensored',
+}
+
+/** True when Venice answered with another model than the one asked for. */
+export const servedAnother = (asked, served) => !!served && served !== asked && served !== MODEL_ALIASES[asked]
+
 /** Cheap model for titles/summaries. */
 export const DEFAULT_SMALL_MODEL = 'qwen3-5-35b-a3b'
 

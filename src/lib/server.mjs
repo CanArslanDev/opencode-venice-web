@@ -10,7 +10,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
-import { apiBase, debug, dumpFile, host, judgeEnabled, judgeModel, judgeTimeoutMs, port, providerID } from './config.mjs'
+import { apiBase, chatRoute, debug, dumpFile, host, judgeEnabled, judgeModel, judgeTimeoutMs, port, providerID } from './config.mjs'
 import {
   applyFallback,
   buildJudgeRequest,
@@ -32,7 +32,8 @@ import {
   writtenAfterNativeCall,
   NATIVE_LOOP_GAVE_UP,
 } from './emulate.mjs'
-import { MODELS } from './models.mjs'
+import { MODELS, servedAnother } from './models.mjs'
+import { CLASSIC_PATH, classicReader, samplingOptions, toClassicRequest } from './classic.mjs'
 import { debugRaw, log, preview, warn } from './log.mjs'
 import { deepStripNulls, repairJsonControlChars } from './sanitize.mjs'
 import { AGENT_IMAGE_PATH, INFERENCE_PATH, SignInError, loadSession, resetSessionCache, upstreamChat } from './venice.mjs'
@@ -120,7 +121,9 @@ function modelList() {
  */
 export async function* collectStream(upstreamBody, mapping, chunk, { stopServerLoop = false } = {}) {
   const reader = upstreamBody.getReader()
-  const stream = sseReader()
+  // the classic route streams one JSON object per line; classicReader() turns
+  // those into the agent route's event names
+  const stream = mapping.route === 'classic' ? classicReader() : sseReader()
   const state = {
     text: '',
     answer: '',
@@ -131,6 +134,8 @@ export async function* collectStream(upstreamBody, mapping, chunk, { stopServerL
     nativeTools: new Set(),
     serverLoop: false,
     events: {},
+    servedModel: null,
+    compacted: null,
   }
   const itemTypes = new Map()
 
@@ -138,8 +143,20 @@ export async function* collectStream(upstreamBody, mapping, chunk, { stopServerL
     if (event.type === 'error' || event.type === 'response.failed') {
       throw new Error(event.message ?? event.response?.error?.message ?? 'Venice generation failed')
     }
+    // the model that really answered: `servingModelId` on the classic route,
+    // the finished message item's `model_id` on the agent route (§2d)
+    if (event.type === 'veniceai:serving_model' && event.model) state.servedModel = event.model
+    if (event.type === 'response.output_item.done' && event.item?.type === 'message' && event.item.model_id) {
+      state.servedModel = event.item.model_id
+    }
     if (event.type === 'response.output_item.added' && event.item?.type) {
       itemTypes.set(event.output_index, event.item.type)
+    }
+    // The agent route compacts a prompt that is too long for it: it runs a
+    // `veniceai:compaction` item first and the model may see only that item's
+    // summary instead of the prompt (§2d). Nothing else in the stream says so.
+    if (event.type === 'response.output_item.done' && event.item?.type === 'veniceai:compaction') {
+      state.compacted = { originalTokens: event.item.original_token_count ?? null, summaryChars: String(event.item.summary ?? '').length }
     }
     // Venice runs its own agent loop inside one response. When the model calls a
     // tool natively instead of through the envelope, Venice tries to run it
@@ -226,6 +243,18 @@ const STOP = Symbol('stop')
 const SERVER_LOOP_STEPS = 1
 
 /**
+ * Sends one chat request on the mapping's route. The request is always built in
+ * the agent route's shape (retries append to it); the classic route gets it
+ * converted, with images as data URLs.
+ */
+function sendChat(request, mapping, signal) {
+  if (mapping.route === 'classic') {
+    return upstreamChat(toClassicRequest(request, { images: mapping.images, sampling: mapping.sampling }), CLASSIC_PATH, signal)
+  }
+  return upstreamChat(request, INFERENCE_PATH, signal, mapping.images)
+}
+
+/**
  * Asks the judge whether a reply without tool calls may end the turn. Any
  * failure (network, timeout, an unreadable verdict) returns `null`, which keeps
  * the reply: the judge can only add a retry, never block an answer.
@@ -234,9 +263,9 @@ async function askJudge(body, message, signal) {
   const model = judgeModel || body.model
   const timeout = AbortSignal.timeout(judgeTimeoutMs)
   try {
-    const response = await upstreamChat(
+    const response = await sendChat(
       buildJudgeRequest(body, message, model),
-      INFERENCE_PATH,
+      { route: chatRoute, images: [] },
       signal ? AbortSignal.any([signal, timeout]) : timeout,
     )
     if (!response.ok) {
@@ -244,7 +273,7 @@ async function askJudge(body, message, signal) {
       warn(`  ~ judge: HTTP ${response.status}, keeping the reply`)
       return null
     }
-    const collected = collectStream(response.body, { emulatedTools: true }, () => null)
+    const collected = collectStream(response.body, { emulatedTools: true, route: chatRoute }, () => null)
     let step
     do step = await collected.next()
     while (!step.done)
@@ -341,12 +370,7 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
       log(`  ~ ${decision.reason}, retrying...`)
       try {
         // the retry resends the same image parts, so their bytes go along again
-        const retryResponse = await upstreamChat(
-          retryRequest(mapping.request, decision.reminder, { nativeLoop }),
-          INFERENCE_PATH,
-          signal,
-          mapping.images,
-        )
+        const retryResponse = await sendChat(retryRequest(mapping.request, decision.reminder, { nativeLoop }), mapping, signal)
         if (!retryResponse.ok) break
         // Every retry is stopped at a native call too: an answer written after
         // "Tool not found" is discarded anyway (writtenAfterNativeCall), so
@@ -378,6 +402,10 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
   }
 
   if (!state.terminal) throw new Error('the Venice stream ended before response.completed')
+  if (servedAnother(body.model, state.servedModel)) warn(`   ~ asked for ${body.model}, Venice answered with ${state.servedModel}`)
+  if (state.compacted) {
+    warn(`   ~ Venice compacted the prompt of ${body.model} (${state.compacted.originalTokens ?? '?'} estimated tokens, summary of ${state.compacted.summaryChars} characters)`)
+  }
   for (const buffered of state.chunks) yield buffered
 
   let finish = 'stop'
@@ -551,6 +579,9 @@ async function handleImageEdits(req, res) {
 async function handleChat(req, res) {
   const body = await readJson(req)
   const mapping = toVeniceRequest(body)
+  mapping.route = chatRoute
+  // honoured on the classic route only; the agent route ignores them
+  mapping.sampling = samplingOptions(body, MODELS[body.model])
 
   // Venice rejects null bytes ("String must not contain null bytes", HTTP 400)
   // and a nested leak in the system prompt breaks the whole session, so scrub
@@ -572,7 +603,7 @@ async function handleChat(req, res) {
 
   const names = [...mapping.toolNames]
   log(
-    `-> ${body.model} • ${body.messages?.length ?? 0} msgs • ${names.length} tools${names.length ? ` [${names.join(',')}]` : ''}${mapping.images.length ? ` • ${mapping.images.length} image(s)` : ''} • stream=${body.stream !== false}`,
+    `-> ${body.model}${mapping.route === 'classic' ? ' (classic)' : ''} • ${body.messages?.length ?? 0} msgs • ${names.length} tools${names.length ? ` [${names.join(',')}]` : ''}${mapping.images.length ? ` • ${mapping.images.length} image(s)` : ''} • stream=${body.stream !== false}`,
   )
 
   const abort = new AbortController()
@@ -580,7 +611,7 @@ async function handleChat(req, res) {
 
   let upstream
   try {
-    upstream = await upstreamChat(mapping.request, INFERENCE_PATH, abort.signal, mapping.images)
+    upstream = await sendChat(mapping.request, mapping, abort.signal)
   } catch (error) {
     return openaiError(res, error instanceof SignInError || error.signIn ? 401 : 502, error.message)
   }

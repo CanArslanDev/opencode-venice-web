@@ -18,6 +18,7 @@ src/lib/config.mjs            paths, endpoints, tunables (all env-overridable)
 src/lib/models.mjs            free web model catalogue
 src/lib/venice.mjs            session file, Clerk JWT, attestation, upstream fetch
 src/lib/curl.mjs              curl transport for the inference host (Cloudflare blocks Node's fetch there)
+src/lib/classic.mjs           classic chat route (`VENICE_WEB_CHAT_ROUTE=classic`): request conversion, line-JSON stream reader (pure)
 src/lib/imagegen.mjs          image generation/editing: agent instructions, image event reader (pure)
 src/lib/emulate.mjs           tool-call emulation: prompt, envelope parser, SSE reader, translation, retry heuristics
 src/lib/server.mjs            routing + live chunk translation (reasoning, keepalive) + retry logic
@@ -29,6 +30,7 @@ test/lenient-json.test.mjs    unit tests for the structural JSON reader
 test/fixtures/real-replies.mjs  real broken model replies (anonymised); every shape must keep parsing
 test/curl.test.mjs            curl transport: helpers, TLS flags, and real curl against a local HTTPS server
 test/imagegen.test.mjs        image generation/editing: validation, instructions, event reader
+test/classic.test.mjs         classic route: request conversion, stream reader, served-model and compaction detection
 test/images.test.mjs          image input: data URLs, which images are sent, placement, multipart encoding
 test/server-loop.test.mjs     Venice tool-loop detection in collectStream (fake SSE)
 test/smoke.mjs                end-to-end check against a running proxy

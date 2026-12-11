@@ -162,6 +162,7 @@ All environment variables are optional; the defaults are what the installer uses
 | `VENICE_WEB_DEBUG` | off | write every raw model reply to `<config dir>/debug.log` |
 | `VENICE_WEB_DUMP` | off | dump the last translated upstream request |
 | `VENICE_WEB_TRANSPORT` | `auto` | client for the inference host: `auto` (curl when installed), `curl`, `fetch` |
+| `VENICE_WEB_CHAT_ROUTE` | `agent` | chat route: `agent`, or `classic` for the web app's ordinary chat route (serves the model asked for, honours `temperature`/`top_p`/`max_tokens`, reads less of a long prompt) |
 | `VENICE_WEB_CURL` | `curl` | curl binary to use |
 | `VENICE_WEB_CURL_TLS_ARGS` | auto | extra TLS flags for curl, space separated; auto is `--tlsv1.3` for an OpenSSL build (Linux) and nothing otherwise, empty sends none |
 | `VENICE_WEB_TIMEOUT` | `900000` | per-request upstream timeout (ms) |

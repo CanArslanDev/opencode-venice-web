@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Classic chat route (opt-in).** `VENICE_WEB_CHAT_ROUTE=classic` sends chat
+  requests to `/api/inference/chat`, the web app's ordinary chat route, instead
+  of the agent route. It serves the model that was asked for, honours
+  `temperature`, `top_p` and `max_tokens`, and has no hidden server-side tool
+  loop; it reads less of a long prompt. It also works on accounts where the
+  agent route answers `403 creator_access_required`. The proxy now warns in the
+  log when Venice answers with another model than the one requested, and when
+  the agent route compacted the prompt. The route and both findings come from
+  @Vednix's work in #10. `docs/PROTOCOL.md` §2d.
+
 - **"Tool not found" mid-task with reasoning on.** With a reasoning variant
   (`medium`/`high`), DeepSeek sometimes calls tools natively; Venice's own agent
   loop then answers "Tool not found" up to ten times inside one response, and the

@@ -229,7 +229,15 @@ The error body names the offending field/path; compare it with `docs/PROTOCOL.md
 
 ## `temperature`/`top_p`/`max_tokens` are ignored
 
-By design - the web endpoint does not support them. Map what matters through model choice and `reasoning_effort` variants instead.
+The default (agent) route does not support them. The classic route does: start the proxy with `VENICE_WEB_CHAT_ROUTE=classic`. Note that the classic route reads less of a long prompt (`docs/PROTOCOL.md` §2d).
+
+## `403 creator_access_required` on every chat request
+
+Venice refuses the agent route for this account. The classic route may still work: start the proxy with `VENICE_WEB_CHAT_ROUTE=classic`. If a model then answers `400 proOnlyModel`, that model needs a Pro plan; `deepseek-v4-1-flash-free` answered without one on 2026-12-11.
+
+## The log says `asked for X, Venice answered with Y`
+
+Venice served another model than the one the request named. The agent route does this silently for models it does not run itself. `VENICE_WEB_CHAT_ROUTE=classic` sends the request to the route that serves the model asked for (`docs/PROTOCOL.md` §2d).
 
 ## Uninstall
 
