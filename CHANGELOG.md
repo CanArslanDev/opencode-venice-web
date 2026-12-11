@@ -18,6 +18,9 @@
   "Tool not found" (it used to let 3 hidden steps run, 10-30 s), on every attempt.
   If every attempt of a turn loops, the answer says the tools work and that
   "continue" tries again, instead of an empty reply.
+  A retry the judge asked for that is cut off this way is sent once more with
+  reasoning off, instead of ending the turn with the answer the judge turned
+  down.
 
 - **A one-off Cloudflare block no longer ends the request.** Cloudflare
   sometimes answers a single curl request with its block page while the session
