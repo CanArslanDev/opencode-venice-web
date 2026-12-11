@@ -9,30 +9,34 @@
  * would be misleading.
  *
  * `reasoning: true` marks models that emit reasoning deltas. `context`/`output`
- * are the web catalogue limits, used to build the OpenCode model config.
+ * are the web catalogue limits. `window` is how much of a prompt the model's
+ * route really reads, in the proxy's own tokens (characters / 4), measured
+ * with markers on 2026-12-12 and rounded down (docs/PROTOCOL.md §2d): the
+ * classic route keeps only the end of a longer prompt and says nothing, so
+ * OpenCode gets `window`, not `context`, as the model's limit
+ * (`openCodeLimit()`). The system prompt and the tool list count against it.
  * `vision: true` marks models measured to answer about an attached image
  * (docs/PROTOCOL.md §2b); OpenCode only sends images to those.
+ * `route: 'agent'` marks the models Venice's agent route really runs
+ * (`routeFor()`).
  */
 export const MODELS = {
-  'deepseek-v4-1-flash-free': { name: 'DeepSeek V4.1 Flash Uncensored (web)', context: 524288, output: 32768, reasoning: true, vision: true },
-  'qwen-3-8-27b': { name: 'Qwen 3.8 27B (web)', context: 262144, output: 65536, reasoning: true, vision: true },
-  'qwen3-6-27b': { name: 'Qwen 3.6 27B (web)', context: 256000, output: 65536, reasoning: true, vision: true },
-  'qwen3-5-35b-a3b': { name: 'Qwen 3.5 35B A3B (web)', context: 256000, output: 16384, reasoning: true, vision: true },
-  'zai-org-glm-5.2': { name: 'GLM 5.2 (web)', context: 1000000, output: 131072, reasoning: true, vision: true },
-  'zai-org-glm-4.6': { name: 'GLM 4.6 (web)', context: 198000, output: 16384, reasoning: false, vision: true },
-  'venice-uncensored-1-2': { name: 'Venice Uncensored 1.2 (web)', context: 128000, output: 8192, reasoning: false, vision: true },
-  'google-gemma-4-31b-it': { name: 'Gemma 4 31B Instruct (web)', context: 256000, output: 8192, reasoning: true, vision: true },
-  'google-gemma-4-26b-a4b-it': { name: 'Gemma 4 26B A4B Instruct (web)', context: 256000, output: 8192, reasoning: true, vision: true },
-  'gemma4-uncensored': { name: 'Gemma 4 Uncensored (web)', context: 256000, output: 8192, reasoning: false, vision: true },
-  'aion-labs-aion-3-0': { name: 'Aion 3.0 (web)', context: 128000, output: 32768, reasoning: true, vision: true },
-  'aion-labs-aion-3-0-mini': { name: 'Aion 3.0 Mini (web)', context: 128000, output: 32768, reasoning: true, vision: true },
-  'deepseek-ai-DeepSeek-V3.2': { name: 'DeepSeek V3.2 (web)', context: 160000, output: 32768, reasoning: true, vision: true },
-  'e2ee-qwen3-8-27b': { name: 'Qwen 3.8 27B TEE (web)', context: 262144, output: 8192, reasoning: true, vision: true },
-  'e2ee-gpt-oss-120b-p': { name: 'GPT OSS 120B TEE (web)', context: 128000, output: 32768, reasoning: true, vision: true },
-  'e2ee-qwen3-6-35b-a3b': { name: 'Qwen 3.6 35B A3B FP8 TEE (web)', context: 32000, output: 4096, reasoning: true, vision: true },
-  'e2ee-gemma-4-26b-a4b-uncensored-p': { name: 'Gemma 4 26B A4B Uncensored TEE (web)', context: 64000, output: 4096, reasoning: false, vision: true },
-  'e2ee-qwen-2-5-7b-p': { name: 'Qwen 2.5 7B TEE (web)', context: 32000, output: 4096, reasoning: false, vision: true },
-  'e2ee-qwen3-vl-30b-a3b-p': { name: 'Qwen3 VL 30B A3B TEE (web)', context: 128000, output: 4096, reasoning: false, vision: true },
+  'deepseek-v4-1-flash-free': { name: 'DeepSeek V4.1 Flash Uncensored (web)', route: 'agent', context: 524288, output: 32768, reasoning: true, vision: true },
+  'qwen-3-8-27b': { name: 'Qwen 3.8 27B (web)', context: 262144, window: 130000, output: 65536, reasoning: true, vision: true },
+  'qwen3-6-27b': { name: 'Qwen 3.6 27B (web)', context: 256000, window: 32000, output: 65536, reasoning: true, vision: true },
+  'qwen3-5-35b-a3b': { name: 'Qwen 3.5 35B A3B (web)', context: 256000, window: 32000, output: 16384, reasoning: true, vision: true },
+  'zai-org-glm-5.2': { name: 'GLM 5.2 (web)', context: 1000000, window: 240000, output: 131072, reasoning: true, vision: true },
+  'venice-uncensored-1-2': { name: 'Venice Uncensored 1.2 (web)', context: 128000, window: 32000, output: 8192, reasoning: false, vision: true },
+  'google-gemma-4-31b-it': { name: 'Gemma 4 31B Instruct (web)', context: 256000, window: 32000, output: 8192, reasoning: true, vision: true },
+  'google-gemma-4-26b-a4b-it': { name: 'Gemma 4 26B A4B Instruct (web)', context: 256000, window: 32000, output: 8192, reasoning: true, vision: true },
+  'aion-labs-aion-3-0': { name: 'Aion 3.0 (web)', context: 128000, window: 32000, output: 32768, reasoning: true, vision: true },
+  'aion-labs-aion-3-0-mini': { name: 'Aion 3.0 Mini (web)', context: 128000, window: 32000, output: 32768, reasoning: true, vision: true },
+  'deepseek-ai-DeepSeek-V3.2': { name: 'DeepSeek V3.2 (web)', context: 160000, window: 32000, output: 32768, reasoning: true, vision: true },
+  'e2ee-qwen3-8-27b': { name: 'Qwen 3.8 27B TEE (web)', context: 262144, window: 32000, output: 8192, reasoning: true, vision: true },
+  'e2ee-qwen3-6-35b-a3b': { name: 'Qwen 3.6 35B A3B FP8 TEE (web)', context: 32000, window: 16000, output: 4096, reasoning: true, vision: true },
+  'e2ee-gemma-4-26b-a4b-uncensored-p': { name: 'Gemma 4 26B A4B Uncensored TEE (web)', context: 64000, window: 32000, output: 4096, reasoning: false, vision: true },
+  'e2ee-qwen-2-5-7b-p': { name: 'Qwen 2.5 7B TEE (web)', context: 32000, window: 6000, output: 4096, reasoning: false, vision: true },
+  'e2ee-qwen3-vl-30b-a3b-p': { name: 'Qwen3 VL 30B A3B TEE (web)', context: 128000, window: 22000, output: 4096, reasoning: false, vision: true },
 }
 
 /** Default model, used by the installer and `sync --default`. */
@@ -50,6 +54,30 @@ export const MODEL_ALIASES = {
 
 /** True when Venice answered with another model than the one asked for. */
 export const servedAnother = (asked, served) => !!served && served !== asked && served !== MODEL_ALIASES[asked]
+
+/**
+ * Which chat route a model's requests take. Venice's agent route runs only its
+ * own short list of models and answers every other id with DeepSeek V4.1 Flash
+ * Uncensored (2026-12-12: 19 of 19 catalogue ids, docs/PROTOCOL.md §2d), so only
+ * models marked `route: 'agent'` go there; the rest go to the classic route,
+ * which serves the model that was asked for. `override` (`agent` or `classic`,
+ * from `VENICE_WEB_CHAT_ROUTE`) sends every model down one route.
+ */
+export function routeFor(id, override) {
+  if (override === 'agent' || override === 'classic') return override
+  return MODELS[id]?.route === 'agent' ? 'agent' : 'classic'
+}
+
+/**
+ * The limits OpenCode is told for a model. OpenCode compacts the conversation
+ * at `context - output`, so with a measured `window` the output share is capped
+ * at a fifth of it; the catalogue's full output limit would leave no room for
+ * the conversation.
+ */
+export function openCodeLimit(model) {
+  if (!model.window) return { context: model.context, output: model.output }
+  return { context: model.window, output: Math.min(model.output, Math.floor(model.window / 5)) }
+}
 
 /** Cheap model for titles/summaries. */
 export const DEFAULT_SMALL_MODEL = 'qwen3-5-35b-a3b'

@@ -14,7 +14,7 @@ OpenCode ──HTTP──> 127.0.0.1:3456  ──HTTPS + your session cookie─�
 ```
 
 - No API key, no credits, no password stored: only the browser's long-lived Clerk `__client` cookie.
-- 19 free web models (DeepSeek, Qwen, GLM, Gemma, Aion, TEE-hosted variants).
+- 16 free web models (DeepSeek, Qwen, GLM, Gemma, Aion, TEE-hosted variants).
 - Tool calling works: OpenCode's `read`/`write`/`edit`/`shell`/`glob`/`grep` tools are emulated through a JSON envelope (see [docs/PROTOCOL.md](docs/PROTOCOL.md)).
 - Images work: attach a screenshot in OpenCode and the model sees it, also while it works through tool calls.
 - Zero runtime dependencies. Node 22+ and the system `curl` (preinstalled on macOS and most Linux distributions).
@@ -92,11 +92,13 @@ Only models the web catalogue marks as free (`usesCredits: false`) are exposed -
 | --- | --- |
 | DeepSeek | `deepseek-v4-1-flash-free`, `deepseek-ai-DeepSeek-V3.2` |
 | Qwen | `qwen-3-8-27b`, `qwen3-6-27b`, `qwen3-5-35b-a3b` |
-| GLM | `zai-org-glm-5.2`, `zai-org-glm-4.6` |
-| Gemma | `google-gemma-4-31b-it`, `google-gemma-4-26b-a4b-it`, `gemma4-uncensored` |
+| GLM | `zai-org-glm-5.2` |
+| Gemma | `google-gemma-4-31b-it`, `google-gemma-4-26b-a4b-it` |
 | Venice | `venice-uncensored-1-2` |
 | Aion | `aion-labs-aion-3-0`, `aion-labs-aion-3-0-mini` |
-| TEE / E2EE hosted | `e2ee-qwen3-8-27b`, `e2ee-gpt-oss-120b-p`, `e2ee-qwen3-6-35b-a3b`, `e2ee-gemma-4-26b-a4b-uncensored-p`, `e2ee-qwen-2-5-7b-p`, `e2ee-qwen3-vl-30b-a3b-p` |
+| TEE / E2EE hosted | `e2ee-qwen3-8-27b`, `e2ee-qwen3-6-35b-a3b`, `e2ee-gemma-4-26b-a4b-uncensored-p`, `e2ee-qwen-2-5-7b-p`, `e2ee-qwen3-vl-30b-a3b-p` |
+
+`deepseek-v4-1-flash-free` runs on Venice's agent route and reads the longest prompts. Every other model runs on the classic chat route, the only one that really serves it, and most of them read only the last ~32k tokens of a conversation there (`zai-org-glm-5.2`: 240k or more, `qwen-3-8-27b`: 130k). The sync gives OpenCode those measured limits; `docs/PROTOCOL.md` §2d has the table.
 
 All of them take images: each one read a test picture correctly through this proxy, so the sync marks them with image input and OpenCode lets you attach pictures. Rerun `venice-web-sync` after updating if OpenCode says a model does not support images.
 
@@ -163,12 +165,12 @@ All environment variables are optional; the defaults are what the installer uses
 | `VENICE_WEB_DEBUG` | off | write every raw model reply to `<config dir>/debug.log` |
 | `VENICE_WEB_DUMP` | off | dump the last translated upstream request |
 | `VENICE_WEB_TRANSPORT` | `auto` | client for the inference host: `auto` (curl when installed), `curl`, `fetch` |
-| `VENICE_WEB_CHAT_ROUTE` | `agent` | chat route: `agent`, or `classic` for the web app's ordinary chat route (serves the model asked for, honours `temperature`/`top_p`/`max_tokens`, reads less of a long prompt) |
+| `VENICE_WEB_CHAT_ROUTE` | per model | forces one chat route for every model: `agent` or `classic`. Unset, DeepSeek V4.1 Flash takes the agent route and every other model the classic route, the only one that really serves them (`docs/PROTOCOL.md` §2d) |
 | `VENICE_WEB_CURL` | `curl` | curl binary to use |
 | `VENICE_WEB_CURL_TLS_ARGS` | auto | extra TLS flags for curl, space separated; auto is `--tlsv1.3` for an OpenSSL build (Linux) and nothing otherwise, empty sends none |
 | `VENICE_WEB_TIMEOUT` | `900000` | per-request upstream timeout (ms) |
 | `VENICE_WEB_JUDGE` | on | `0` turns off the judge that checks whether a turn may end |
-| `VENICE_WEB_JUDGE_MODEL` | `qwen3-5-35b-a3b` | model for the judge (empty: the request's own model) |
+| `VENICE_WEB_JUDGE_MODEL` | `deepseek-v4-1-flash-free` | model for the judge (empty: the request's own model) |
 | `VENICE_WEB_JUDGE_TIMEOUT` | `45000` | judge timeout (ms); a late judge keeps the reply |
 | `VENICE_WEB_MIDDLEFACE` | `0.1.1128` | `x-venice-middleface-version` header |
 | `VENICE_WEB_CLERK_VERSION` | pinned | Clerk frontend API version query |

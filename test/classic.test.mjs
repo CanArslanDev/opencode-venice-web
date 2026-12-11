@@ -4,6 +4,7 @@ import {
   CLASSIC_PATH,
   answerStarted,
   classicReader,
+  hasRewrittenCaret,
   decodeTextDocument,
   documentExtractionRequest,
   documentMessage,
@@ -14,7 +15,7 @@ import {
   toClassicRequest,
 } from '../src/lib/classic.mjs'
 import { toVeniceRequest, withRetryReminder } from '../src/lib/emulate.mjs'
-import { MODELS } from '../src/lib/models.mjs'
+import { DEFAULT_MODEL, DEFAULT_SMALL_MODEL, MODELS, openCodeLimit, routeFor } from '../src/lib/models.mjs'
 import { collectStream } from '../src/lib/server.mjs'
 
 const enc = new TextEncoder()
@@ -286,3 +287,49 @@ test('classicReader: the 900-second wall-clock cut is an error, not a finished a
   assert.ok(!events.some((event) => event.type === 'response.completed'))
 })
 
+
+test('each model takes the route that really serves it', () => {
+  // the agent route answers every id it does not run itself with DeepSeek
+  assert.equal(routeFor(DEFAULT_MODEL), 'agent')
+  assert.equal(routeFor('qwen3-5-35b-a3b'), 'classic')
+  assert.equal(routeFor('zai-org-glm-5.2'), 'classic')
+  const agent = Object.keys(MODELS).filter((id) => routeFor(id) === 'agent')
+  assert.deepEqual(agent, ['deepseek-v4-1-flash-free'])
+})
+
+test('VENICE_WEB_CHAT_ROUTE sends every model down one route', () => {
+  assert.equal(routeFor(DEFAULT_MODEL, 'classic'), 'classic')
+  assert.equal(routeFor('qwen3-5-35b-a3b', 'agent'), 'agent')
+  // anything else is not an override
+  assert.equal(routeFor('qwen3-5-35b-a3b', 'auto'), 'classic')
+  assert.equal(routeFor(DEFAULT_MODEL, ''), 'agent')
+})
+
+test('the default models are still in the catalogue', () => {
+  assert.ok(MODELS[DEFAULT_MODEL])
+  assert.ok(MODELS[DEFAULT_SMALL_MODEL])
+})
+
+test('OpenCode is told the window a route really reads, not the catalogue context', () => {
+  // measured 2026-12-12: the classic route read the last ~136k characters for this model
+  assert.deepEqual(openCodeLimit(MODELS['qwen3-5-35b-a3b']), { context: 32000, output: 6400 })
+  // an output limit below a fifth of the window is kept
+  assert.deepEqual(openCodeLimit(MODELS['e2ee-qwen3-vl-30b-a3b-p']), { context: 22000, output: 4096 })
+  // no measured window: the catalogue limits
+  assert.deepEqual(openCodeLimit({ context: 524288, output: 32768 }), { context: 524288, output: 32768 })
+})
+
+test('every classic-route model has a measured window no larger than its catalogue context', () => {
+  const bad = Object.entries(MODELS)
+    .filter(([id, model]) => routeFor(id) === 'classic' && !(model.window > 0 && model.window <= model.context))
+    .map(([id]) => id)
+  assert.deepEqual(bad, [])
+})
+
+test('a caret pattern the classic route rewrote is recognised', () => {
+  // real replies, 2026-12-12: the model was asked to repeat /^4[0-9][0-9]$/ and ^4 [a]
+  assert.equal(hasRewrittenCaret("awk '$9 ~ /^1^[0-9][0-9]$/ {c++}'"), true)
+  assert.equal(hasRewrittenCaret('E ^1^ [a]'), true)
+  // patterns the route leaves alone
+  for (const text of ['/^4[0-9]/', 'x^4[a]', '^4(a)', '[4] [^4] ^4^', '^a[0-9]', '', undefined]) assert.equal(hasRewrittenCaret(text), false)
+})

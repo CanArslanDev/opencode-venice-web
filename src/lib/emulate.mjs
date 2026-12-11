@@ -1186,11 +1186,15 @@ export function imageTokens(data) {
  * on: text and tool calls by their text; the images of the latest user message
  * (the only ones sent as bytes, `splitImages()`) by their pixel size; older
  * images by their `[image]` placeholder. Base64 never counts as text: one 3 MB
- * screenshot used to come to about a million "tokens". Used for
+ * screenshot used to come to about a million "tokens". The tool list counts
+ * too: the proxy writes it into the system prompt, where it takes room in the
+ * model's window like any other text (a plain OpenCode request carried 21k
+ * characters of tools next to 24k of messages, 2026-12-12). Used for
  * `usage.prompt_tokens`.
  */
-export function promptTokens(messages) {
-  if (!Array.isArray(messages)) return 0
+export function promptTokens(messages, tools) {
+  const toolTokens = Array.isArray(tools) && tools.length ? countTokens(JSON.stringify(tools)) : 0
+  if (!Array.isArray(messages)) return toolTokens
   const latestUser = messages.findLastIndex((message) => message?.role === 'user')
   let total = 0
   messages.forEach((message, index) => {
@@ -1210,7 +1214,7 @@ export function promptTokens(messages) {
       total += countTokens(call?.function?.name) + countTokens(call?.function?.arguments)
     }
   })
-  return total
+  return total + toolTokens
 }
 
 /**
