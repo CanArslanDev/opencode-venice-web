@@ -51,7 +51,7 @@ function runTask(task) {
   }
   const started = Date.now()
   return new Promise((resolve) => {
-    const child = spawn('opencode', ['run', '--auto', '--standalone', '-m', model, '--title', `stress-${task.id}`, task.prompt], {
+    const child = spawn('opencode', ['run', '--auto', '-m', model, '--title', `stress-${task.id}`, task.prompt], {
       cwd: dir,
       // OpenCode takes the project directory from PWD, not from the process cwd
       env: { ...env, PWD: dir },
