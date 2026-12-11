@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Prompt token estimate no longer counts base64 as text.**
+  `usage.prompt_tokens` used to count the base64 of an attached image as text,
+  so one screenshot came to hundreds of thousands of tokens. Images of the
+  latest user message are now counted by pixel size, older ones by their
+  `[image]` placeholder, text and tool calls by their text. From @Vednix's
+  work in #10.
+
 - **Classic chat route (opt-in).** `VENICE_WEB_CHAT_ROUTE=classic` sends chat
   requests to `/api/inference/chat`, the web app's ordinary chat route, instead
   of the agent route. It serves the model that was asked for, honours

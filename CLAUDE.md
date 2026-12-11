@@ -31,6 +31,7 @@ test/fixtures/real-replies.mjs  real broken model replies (anonymised); every sh
 test/curl.test.mjs            curl transport: helpers, TLS flags, and real curl against a local HTTPS server
 test/imagegen.test.mjs        image generation/editing: validation, instructions, event reader
 test/classic.test.mjs         classic route: request conversion, stream reader, served-model and compaction detection
+test/tokens.test.mjs          prompt token estimate: images by pixel size, never base64 as text
 test/images.test.mjs          image input: data URLs, which images are sent, placement, multipart encoding
 test/server-loop.test.mjs     Venice tool-loop detection in collectStream (fake SSE)
 test/smoke.mjs                end-to-end check against a running proxy

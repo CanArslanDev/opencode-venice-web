@@ -15,6 +15,7 @@ import {
   applyFallback,
   buildJudgeRequest,
   countTokens,
+  promptTokens,
   inspectCalls,
   judgeDecision,
   parseJudgeVerdict,
@@ -426,7 +427,7 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
     }
   }
 
-  const prompt = countTokens(JSON.stringify(body.messages ?? []))
+  const prompt = promptTokens(body.messages)
   const completion = countTokens(contentForUsage) + countTokens(state.reasoning)
   yield chunk({}, finish, {
     usage: { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion },
