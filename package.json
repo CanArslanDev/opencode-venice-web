@@ -1,6 +1,6 @@
 {
   "name": "opencode-venice-web",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "description": "Turn your venice.ai web subscription into a local OpenAI-compatible endpoint, so OpenCode (and any other agent) can use the unlimited web models without spending API credits.",
   "keywords": [
     "opencode",
@@ -36,8 +36,7 @@
     "sync": "node ./src/sync.mjs",
     "doctor": "node ./src/doctor.mjs",
     "test": "node --test",
-    "test:smoke": "node test/smoke.mjs",
-    "doctor": "node src/doctor.mjs"
+    "test:smoke": "node test/smoke.mjs"
   },
   "repository": {
     "type": "git",
