@@ -105,7 +105,7 @@ Measured shortcuts:
 
 So the proxy uploads nothing. Each image of the user's latest message gets an id derived from its bytes, the request goes out as multipart with the bytes in `media.<id>`, and Venice reads them straight from the request: no upload endpoint (which rate-limits with `429`), no id cache, nothing stored on disk. `upstreamChat(…, files)` builds the multipart body with `multipartBody()` (the encoder `fetch()` uses), so it travels through curl like any other body.
 
-Every model in `src/lib/models.mjs` answered "4719" and "red", including the ones the catalogue does not flag `supportsMultiModal`. PNG, a 2.5 MB 3000x2000 PNG, and two images in one message (both read) work too.
+Every model in `src/lib/models.mjs` answered "4719" and "red", including the ones the catalogue does not flag `supportsMultiModal`. That run went over the agent route, which answered every id with DeepSeek V4.1 Flash Uncensored (§2d), so it showed that DeepSeek reads images, not that each model does; which models take images themselves was measured again on 2026-12-12 (§2d). PNG, a 2.5 MB 3000x2000 PNG, and two images in one message (both read) work too.
 
 **The image has to be in the last user message.** Venice shows the model an image directly only when it sits in the last user message; anywhere earlier the model calls Venice's own `view_media` to look at it (2/2, both answered after that server call). With emulated tools that call is written into the envelope, where nothing runs it: 5 of 5 image questions ended in an invalid `view_media` call and then an unrelated `bash`. The format and retry reminders are user messages that come after the user's own, so `withImagesLast()` moves the image parts onto the last user message with a line saying whose they are. After that: 5/5 answered with tools on, 0 `view_media` calls, and in a tool loop the model still sees the picture (`write code.txt "4719"` after a tool result), on macOS and Linux, through the proxy and through real `opencode run -f`.
 
@@ -113,7 +113,7 @@ Only the latest user message's images are sent. In a tool loop that is the messa
 
 ## 2d. The classic chat route
 
-`POST /api/inference/chat` is the route venice.ai's ordinary chat uses. The proxy can send every chat request there instead of `/agents/ad-hoc` with `VENICE_WEB_CHAT_ROUTE=classic` (`src/lib/classic.mjs`). The request is still built in the agent route's shape (tool emulation, reminders and image placement are text and work on both routes) and converted at send time.
+`POST /api/inference/chat` is the route venice.ai's ordinary chat uses. The proxy sends every model there except the ones the agent route really runs (see below); `VENICE_WEB_CHAT_ROUTE=classic` sends all of them (`src/lib/classic.mjs`). The request is still built in the agent route's shape (tool emulation, reminders and image placement are text and work on both routes) and converted at send time.
 
 Differences from the agent route:
 
@@ -122,13 +122,39 @@ Differences from the agent route:
 * **Sampling.** `temperature` (0-2), `topP` and `maxResponseTokens` are honoured here; the agent route ignores them.
 * **No server-side agent loop**, so no hidden "Tool not found" steps (§4.7).
 * **Consecutive messages of one role**: only the last one is kept, the others are dropped silently. `mergeRuns()` joins them first, because the proxy's own requests are full of such runs (the request, then the format reminder).
-* **Long prompts**: the route keeps only the end of a prompt that is too long for it and says nothing. How much each model reads is not in the catalogue.
+* **Long prompts**: the route keeps only the end of a prompt that is too long for it and says nothing. How much each model reads is not in Venice's catalogue; the measured values are below.
 
 Checked through the proxy on 2026-12-11 (`deepseek-v4-1-flash-free`): plain answer, streaming and an emulated `bash` tool call all pass on this route, and the stream names the model as `deepseek-v4-1-flash-uncensored`, Venice's current id for it. On the same account and day the agent route answered every chat request with `403 {"error":"creator_access_required"}`, and the classic route answered `400 {"error":"proOnlyModel"}` for `qwen3-5-35b-a3b` and `zai-org-glm-5.2`.
 
 **How much of a long prompt is read** (2026-12-11, one request, free account, `deepseek-v4-1-flash-free`, reasoning off): a single user message of 960,325 characters with a random five-letter marker every 8,000 characters, followed by the question which markers are visible. The model listed exactly the last 8 of 120 markers, in order, with no invented codes, and answered in 4.6 s with HTTP 200. So the route kept between 64,000 and 72,000 characters from the end of the message (16k to 18k tokens by the proxy's `characters / 4` count) and dropped the rest without any error. The system prompt survived: the secret word placed there was returned. This is far below the catalogue's 524,288 tokens, and below the ~36k tokens PR #10 reports for the same model on a Pro account; whether the plan explains the difference is not known. For an OpenCode session that is very little room, so on this route long sessions lose their beginning.
 
-Reported by @Vednix in PR #10 (measured 2026-11-25 with a Pro account, not yet repeated here): the agent route runs only a few of the free models itself and answers every other id with DeepSeek V4.1 Flash Uncensored, visible only in the finished message item's `model_id`; and the classic route reads about 40k tokens of the prompt on most models. The proxy now logs a warning whenever the model in the stream differs from the one asked for, on either route, so this shows up in `proxy.log`. The route stays opt-in until those numbers are confirmed, because a 40k window is small for an OpenCode session.
+**Which route serves which model** (2026-12-12, Pro account, one "reply with one word" request per model and route). `GET /api/v2/agents/configuration_options` lists the models the agent route runs; of the free ones that is DeepSeek V4.1 Flash Uncensored, DeepSeek V4.1 Flash and GLM 5.3 Flash. The agent route answered all 19 ids of the catalogue at that date with `deepseek-v4-1-flash-uncensored` (the finished message item's `model_id`), with HTTP 200 and no warning. The classic route answered 16 of them with the model asked for; `zai-org-glm-4.6` and `e2ee-gpt-oss-120b-p` came back `400 modelNotFound`, and `gemma4-uncensored` was answered by `glm-5-3-flash-uncensored`, a credit-billed model. None of those three is in `GET /api/app/models` any more, so they were removed. @Vednix reported the same routing in PR #10 (2026-11-25).
+
+The two other free models the agent route lists, `deepseek-v4-1-flash` and `z-ai-glm-5-3-flash`, were answered under their own id on both routes; they were added together with seven free models that are new in `GET /api/app/models`, each answered under its own id on the classic route.
+
+The proxy therefore picks the route per model (`routeFor()` in `src/lib/models.mjs`): `deepseek-v4-1-flash-free`, `deepseek-v4-1-flash` and `z-ai-glm-5-3-flash` take the agent route, every other model the classic route. `VENICE_WEB_CHAT_ROUTE=agent|classic` forces one route for all. The log warns whenever the model in the stream differs from the one asked for, on either route.
+
+**How much each model reads on its route** (2026-12-12, Pro account, same 960k-character marker prompt, one request per model). The classic route keeps the end of the prompt and drops the rest without an error; `window` in the catalogue is the measured value in the proxy's tokens (characters / 4), rounded down, and it is what `sync` gives OpenCode as the context limit.
+
+| Model | Read from the end | `window` |
+| --- | --- | --- |
+| `deepseek-v4-1-flash-free` (agent route) | whole at 960k characters; at 1.28M, 1.6M and 2.4M Venice compacted the conversation into a summary | 240000 |
+| `deepseek-v4-1-flash` (agent route) | whole at 2.4M characters (296 of 300 markers listed, first and last among them) | 600000 |
+| `z-ai-glm-5-3-flash` (agent route) | whole at 1.6M characters; at 2.4M it listed only the first 147 of 300 markers | 400000 |
+| `zai-org-glm-5.2` | all 960k characters (longer prompts not tried) | 240000 |
+| `qwen-3-8-27b` | 536k characters | 130000 |
+| `qwen3-6-27b`, `qwen3-5-35b-a3b`, `zai-org-glm-4.7-app`, `olafangensan-glm-4.7-flash-heretic`, `qwen3-coder-480b-a35b-instruct-turbo`, `qwen3-vl-235b-a22b`, `nvidia-nemotron-3-ultra-550b-a55b`, `nvidia-nemotron-3-5-lightning-30b-a3b`, `venice-uncensored-role-play`, `venice-uncensored-1-2`, `google-gemma-4-31b-it`, `google-gemma-4-26b-a4b-it`, `aion-labs-aion-3-0`, `aion-labs-aion-3-0-mini`, `deepseek-ai-DeepSeek-V3.2`, `e2ee-qwen3-8-27b`, `e2ee-gemma-4-26b-a4b-uncensored-p` | 136k characters | 32000 |
+| `e2ee-qwen3-6-35b-a3b` | 72k characters | 16000 |
+| `e2ee-qwen-2-5-7b-p` | 32k characters | 6000 |
+| `e2ee-qwen3-vl-30b-a3b-p` | 96k characters read whole; 128k and more answer `413 userPromptTooLong` | 22000 |
+
+Markers sat every 8,000 characters, so each figure is exact to that step. `deepseek-v4-1-flash-free` on the classic route read 136k characters on this account and 64k to 72k on the free account the day before, so the window depends on the plan; the values above are from a Pro account. `aion-labs-aion-3-0` and `olafangensan-glm-4.7-flash-heretic` did not answer the 960k prompt in time and were measured with 240k characters. On the agent route the limit is not a cut but a compaction: the stream carries a compaction item and the model answers from a summary, which the proxy logs (`Venice compacted the prompt`).
+
+The system prompt is kept whole and counts against the same window: with a 100k-character system prompt, `qwen3-5-35b-a3b` read both ends of the system prompt and only the last 40k to 48k characters of the user message. That matters here because the proxy writes the tool list into the system prompt: a first OpenCode request with 10 tools carried 24k characters of messages and 21k of tools and went upstream with a 47k-character system prompt. `usage.prompt_tokens` counts the tool list for that reason. A 32000 window therefore leaves roughly 20k tokens for the conversation itself, and `e2ee-qwen-2-5-7b-p` cannot hold OpenCode's own prompt at all; it is only useful for plain chat requests.
+
+**Caret patterns are rewritten** (2026-12-12, `qwen3-5-35b-a3b`, `zai-org-glm-5.2` and `deepseek-v4-1-flash-free`, identical on all three). The classic route treats a caret, a number and an opening bracket in the model's output as a citation and renumbers it: asked to repeat `/^4[0-9][0-9]$/`, every model's stream carried `/^1^[0-9][0-9]$/`; `^12[a]` became `^2^[a]`, `^4 [a]` became `^1^ [a]`, and `{"pattern":"^5[0-9]{2}$"}` became `{"pattern":"^6^[0-9]{2}$"}`, the number being a running index per distinct value. `x^4[a]`, `^4(a)`, `[^4]` and `^a[0-9]` came back unchanged, and the agent route returned the same line untouched. The request already sends `webEnabled: false`; no flag that turns this off is known. The original number is gone, so the proxy cannot repair it: it logs `the classic route rewrote a caret pattern` (`hasRewrittenCaret()`). In practice this breaks regexes such as `^4[0-9][0-9]$` in files a classic-route model writes; the stress task `log-analysis-de` fails for that reason.
+
+**Images on the classic route** (2026-12-12, through the proxy, a plain 64x64 PNG in blue, green and yellow, three requests per model). A right answer does not show that the model saw the picture: for a model without image input Venice answers the request with `qwen3-5-35b-a3b` instead, with HTTP 200, visible only in `servingModelId`. That happened 3 of 3 times for `zai-org-glm-5.2`, `zai-org-glm-4.7-app`, `olafangensan-glm-4.7-flash-heretic`, `qwen3-coder-480b-a35b-instruct-turbo`, `nvidia-nemotron-3-ultra-550b-a55b`, `nvidia-nemotron-3-5-lightning-30b-a3b`, `aion-labs-aion-3-0`, `aion-labs-aion-3-0-mini`, `deepseek-ai-DeepSeek-V3.2`, `e2ee-qwen3-6-35b-a3b`, `e2ee-gemma-4-26b-a4b-uncensored-p` and `e2ee-qwen-2-5-7b-p`; `venice-uncensored-role-play` answered HTTP 500. Those 13 carry `vision: false`, so OpenCode does not send them images. The other 12 models named all three colours under their own id (`deepseek-v4-1-flash` said "White" for yellow once and was right on the repeat).
 
 ## 3. Inference response
 
@@ -221,13 +247,15 @@ Judge measurement: 29 labelled turn endings from real sessions (13 early stops, 
 
 | Judge model | Correct (1 run) | Missed stops | Needless retries | Median |
 | --- | --- | --- | --- | --- |
-| `qwen3-5-35b-a3b` (default) | 27/29 | 1 | 1 | 1.6 s |
+| `qwen3-5-35b-a3b` | 27/29 | 1 | 1 | 1.6 s |
 | `zai-org-glm-5.2` | 25/29 | 1 | 3 | 1.6 s |
 | `deepseek-v4-1-flash-free` | 24/29 | 2 | 3 | 1.5 s |
 | `kimi-k2-5` | 24/29 | 2 | 3 | 2.0 s |
 | old word lists | 16/29 | 13 | 0 | - |
 
 Over 3 more runs Qwen scored 76/87 (4 missed stops, 7 needless retries; all translated cases right in 17 of 18). Most disagreements are borderline labels (a summary that ends with "two notes remain", an honest "1 test still fails" report). A needless retry costs one upstream call: `preferAnswer()` keeps the first answer when the retry is not better.
+
+Read this table with §2d in mind: every row was sent over the agent route, which answers each of these ids with DeepSeek V4.1 Flash Uncensored (seen for all catalogue ids on 2026-12-12; the stream's `model_id` was not recorded when the table was made). The rows are then most likely four runs of one model, and the spread between them is run-to-run variance, not a difference between models. The judge default is therefore `deepseek-v4-1-flash-free` on the agent route, the model these numbers came from; a judge that really is Qwen or GLM, on the classic route, has not been measured.
 
 Replaying the real conversations up to the 9 points where the model stopped (twice each, tool calls not executed): the new proxy continued at **18/18**, the previous build at 15/18; no reply leaked JSON.
 
@@ -344,7 +372,7 @@ So the proxy sends one agent call per requested image, in parallel, with a seed 
 
 ## 6. Free-model catalogue
 
-`src/lib/models.mjs` mirrors the web catalogue entries flagged `usesCredits: false`. The web app fetches that list from `GET /api/app/models` and `GET /api/v2/agents/configuration_options` with the same session; both are useful if you want to regenerate the list automatically (the proxy currently ships a static copy so it works offline and with a dead session).
+`src/lib/models.mjs` mirrors the web catalogue entries flagged `usesCredits: false` (25 text models on 2026-12-12, DeepSeek V4.1 Flash Uncensored under the proxy's older id `deepseek-v4-1-flash-free`). A new entry needs three checks before it goes in: the stream names the model that was asked for (route), a marker prompt shows how much it reads (`window`), and an image request is answered under its own id (`vision`); §2d has the method and the numbers. The web app fetches that list from `GET /api/app/models` and `GET /api/v2/agents/configuration_options` with the same session; both are useful if you want to regenerate the list automatically (the proxy currently ships a static copy so it works offline and with a dead session).
 
 ## 7. Version pins
 

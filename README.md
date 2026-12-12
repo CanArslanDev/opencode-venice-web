@@ -14,9 +14,9 @@ OpenCode ──HTTP──> 127.0.0.1:3456  ──HTTPS + your session cookie─�
 ```
 
 - No API key, no credits, no password stored: only the browser's long-lived Clerk `__client` cookie.
-- 19 free web models (DeepSeek, Qwen, GLM, Gemma, Aion, TEE-hosted variants).
+- 25 free web models (DeepSeek, Qwen, GLM, Gemma, Nemotron, Aion, TEE-hosted variants), each sent to the Venice route that really runs it.
 - Tool calling works: OpenCode's `read`/`write`/`edit`/`shell`/`glob`/`grep` tools are emulated through a JSON envelope (see [docs/PROTOCOL.md](docs/PROTOCOL.md)).
-- Images work: attach a screenshot in OpenCode and the model sees it, also while it works through tool calls.
+- Images work on the 12 models that take them: attach a screenshot in OpenCode and the model sees it, also while it works through tool calls.
 - Zero runtime dependencies. Node 22+ and the system `curl` (preinstalled on macOS and most Linux distributions).
 
 ---
@@ -68,7 +68,8 @@ curl -s 127.0.0.1:3456/health
 | Session cookie | `venice.ai` cookie jar | long-lived Clerk `__client`, read straight out of the browser |
 | Session JWT | `POST clerk.venice.ai/v1/client/sessions/<id>/tokens` | ~60 s lifetime, refreshed by the proxy, single-flight |
 | Client attestation | `POST outerface.venice.ai/api/app/user/client_attestation/mint` | short-lived token, cached 5 minutes |
-| Inference | `POST outerface.venice.ai/api/inference/chat/agents/ad-hoc` | newline-delimited SSE |
+| Inference | `POST outerface.venice.ai/api/inference/chat/agents/ad-hoc` | newline-delimited SSE; the three models Venice's agent runs |
+| Inference | `POST outerface.venice.ai/api/inference/chat` | one JSON object per line; every other model |
 | Tool calls | emulated | the web endpoint does not accept OpenAI `tools` |
 
 The proxy exposes:
@@ -90,15 +91,18 @@ Only models the web catalogue marks as free (`usesCredits: false`) are exposed -
 
 | Family | Model ids |
 | --- | --- |
-| DeepSeek | `deepseek-v4-1-flash-free`, `deepseek-ai-DeepSeek-V3.2` |
-| Qwen | `qwen-3-8-27b`, `qwen3-6-27b`, `qwen3-5-35b-a3b` |
-| GLM | `zai-org-glm-5.2`, `zai-org-glm-4.6` |
-| Gemma | `google-gemma-4-31b-it`, `google-gemma-4-26b-a4b-it`, `gemma4-uncensored` |
-| Venice | `venice-uncensored-1-2` |
+| DeepSeek | `deepseek-v4-1-flash-free`, `deepseek-v4-1-flash`, `deepseek-ai-DeepSeek-V3.2` |
+| Qwen | `qwen-3-8-27b`, `qwen3-6-27b`, `qwen3-5-35b-a3b`, `qwen3-coder-480b-a35b-instruct-turbo`, `qwen3-vl-235b-a22b` |
+| GLM | `z-ai-glm-5-3-flash`, `zai-org-glm-5.2`, `zai-org-glm-4.7-app`, `olafangensan-glm-4.7-flash-heretic` |
+| Nemotron | `nvidia-nemotron-3-ultra-550b-a55b`, `nvidia-nemotron-3-5-lightning-30b-a3b` |
+| Gemma | `google-gemma-4-31b-it`, `google-gemma-4-26b-a4b-it` |
+| Venice | `venice-uncensored-1-2`, `venice-uncensored-role-play` |
 | Aion | `aion-labs-aion-3-0`, `aion-labs-aion-3-0-mini` |
-| TEE / E2EE hosted | `e2ee-qwen3-8-27b`, `e2ee-gpt-oss-120b-p`, `e2ee-qwen3-6-35b-a3b`, `e2ee-gemma-4-26b-a4b-uncensored-p`, `e2ee-qwen-2-5-7b-p`, `e2ee-qwen3-vl-30b-a3b-p` |
+| TEE / E2EE hosted | `e2ee-qwen3-8-27b`, `e2ee-qwen3-6-35b-a3b`, `e2ee-gemma-4-26b-a4b-uncensored-p`, `e2ee-qwen-2-5-7b-p`, `e2ee-qwen3-vl-30b-a3b-p` |
 
-All of them take images: each one read a test picture correctly through this proxy, so the sync marks them with image input and OpenCode lets you attach pictures. Rerun `venice-web-sync` after updating if OpenCode says a model does not support images.
+`deepseek-v4-1-flash-free`, `deepseek-v4-1-flash` and `z-ai-glm-5-3-flash` run on Venice's agent route and read the longest prompts (240k, 600k and 400k tokens measured). Every other model runs on the classic chat route, the only one that really serves it, and most of them read only the last ~32k tokens of a conversation there (`zai-org-glm-5.2`: 240k or more, `qwen-3-8-27b`: 130k). The sync gives OpenCode those measured limits; `docs/PROTOCOL.md` §2d has the table.
+
+Twelve of them take images (the three agent-route models, the Qwen 3.x chat and VL models, both Gemma models, `venice-uncensored-1-2`, `e2ee-qwen3-8-27b` and `e2ee-qwen3-vl-30b-a3b-p`): each one read a test picture correctly under its own name, so the sync marks them with image input and OpenCode lets you attach pictures. For the others Venice would answer an image with a different model, so they are marked text-only. Rerun `venice-web-sync` after updating if OpenCode says a model does not support images.
 
 The catalogue lives in [`src/lib/models.mjs`](src/lib/models.mjs); edit it and rerun `venice-web-sync` if Venice adds models. If the web catalogue ships a model you want, run `GET /v1/models` (or `venice-web-doctor`) after adding it to verify it is reachable.
 
@@ -163,12 +167,12 @@ All environment variables are optional; the defaults are what the installer uses
 | `VENICE_WEB_DEBUG` | off | write every raw model reply to `<config dir>/debug.log` |
 | `VENICE_WEB_DUMP` | off | dump the last translated upstream request |
 | `VENICE_WEB_TRANSPORT` | `auto` | client for the inference host: `auto` (curl when installed), `curl`, `fetch` |
-| `VENICE_WEB_CHAT_ROUTE` | `agent` | chat route: `agent`, or `classic` for the web app's ordinary chat route (serves the model asked for, honours `temperature`/`top_p`/`max_tokens`, reads less of a long prompt) |
+| `VENICE_WEB_CHAT_ROUTE` | per model | forces one chat route for every model: `agent` or `classic`. Unset, the three models Venice's agent runs (both DeepSeek V4.1 Flash models and GLM 5.3 Flash) take the agent route and every other model the classic route, the only one that really serves them (`docs/PROTOCOL.md` §2d) |
 | `VENICE_WEB_CURL` | `curl` | curl binary to use |
 | `VENICE_WEB_CURL_TLS_ARGS` | auto | extra TLS flags for curl, space separated; auto is `--tlsv1.3` for an OpenSSL build (Linux) and nothing otherwise, empty sends none |
 | `VENICE_WEB_TIMEOUT` | `900000` | per-request upstream timeout (ms) |
 | `VENICE_WEB_JUDGE` | on | `0` turns off the judge that checks whether a turn may end |
-| `VENICE_WEB_JUDGE_MODEL` | `qwen3-5-35b-a3b` | model for the judge (empty: the request's own model) |
+| `VENICE_WEB_JUDGE_MODEL` | `deepseek-v4-1-flash-free` | model for the judge (empty: the request's own model) |
 | `VENICE_WEB_JUDGE_TIMEOUT` | `45000` | judge timeout (ms); a late judge keeps the reply |
 | `VENICE_WEB_MIDDLEFACE` | `0.1.1128` | `x-venice-middleface-version` header |
 | `VENICE_WEB_CLERK_VERSION` | pinned | Clerk frontend API version query |
@@ -189,7 +193,9 @@ All environment variables are optional; the defaults are what the installer uses
 
 - **Not the official API.** The web endpoints are undocumented and may change. `middleface` version headers are pinned to what the current web client sends.
 - **Tool calls are emulated.** The web endpoint ignores OpenAI `tools`, so the model answers with a JSON envelope that the proxy turns into `tool_calls`. This is reliable in practice (see [docs/PROTOCOL.md](docs/PROTOCOL.md) for the measured technique) but it is a prompt contract, not a native feature: `tool_choice: required` is advisory, and with tools in the request the answer arrives buffered rather than token-by-token (reasoning still streams live).
-- **No sampling controls.** `temperature`, `top_p` and `max_tokens` are not applied by this endpoint.
+- **Sampling controls on the classic route only.** `temperature`, `top_p` and `max_tokens` are applied for the models on the classic route; the agent route (both DeepSeek V4.1 Flash models and GLM 5.3 Flash) ignores them.
+- **Short memory on most classic-route models.** The classic route reads only the end of a long conversation, about 32k tokens on most models, system prompt and tools included. The sync tells OpenCode the measured limit so it compacts in time; for long sessions pick an agent-route model, `zai-org-glm-5.2` or `qwen-3-8-27b`.
+- **Classic route rewrites `^4[`.** Venice turns a caret, a number and a bracket in a model's output into `^1^[` there, which breaks regexes like `^4[0-9][0-9]$`. The proxy logs it but cannot undo it; the agent-route models are not affected.
 - **Unlimited, not infinite.** Venice's fair-use and Cloudflare bot checks apply. A Cloudflare challenge surfaces as HTTP 401 with a "refresh the cookies" message.
 - **Images: what is sent.** The images of your latest message go to the model as images, on every step of the work they start. Images from earlier messages stay in the history as `[image]` and are not sent again. Only pictures inside the request (data URLs, which is what OpenCode sends) are used, up to 10 per message; the proxy never downloads an image from a URL.
 - **Web session, not API route.** Anything that needs the official API surface (embeddings, video, `/responses`) still has to use `api.venice.ai` with an API key. Both can coexist in OpenCode - the installer only *adds* a provider.

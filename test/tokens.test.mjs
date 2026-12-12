@@ -78,3 +78,12 @@ test('tool calls and tool results count; older images count as their placeholder
   const expected = 4 * 4 + countTokens('first\n[image]') + countTokens('read') + countTokens(messages[1].tool_calls[0].function.arguments) + 200 + countTokens('next')
   assert.equal(promptTokens(messages), expected)
 })
+
+test('the tool list counts towards the prompt estimate', () => {
+  const messages = [{ role: 'user', content: 'hi' }]
+  const tools = [{ type: 'function', function: { name: 'bash', description: 'x'.repeat(4000), parameters: { type: 'object' } } }]
+  const without = promptTokens(messages)
+  assert.equal(promptTokens(messages, []), without)
+  assert.ok(promptTokens(messages, tools) - without >= 1000)
+  assert.ok(promptTokens(undefined, tools) >= 1000)
+})

@@ -129,6 +129,8 @@ export const TASKS = [
     prompt:
       'wc_tool という Python パッケージを作ってください: wc_tool/__init__.py、wc_tool/util.py (単語を数える関数 count_words を置く)、wc_tool/__main__.py。`python3 -m wc_tool --file sample.txt --top 3` で、小文字化して句読点を除いた単語の出現回数上位3件を「単語 回数」の形式で多い順に出力すること。実行して出力を見せてください。確認は不要です。',
     verify(dir, sh) {
+      // some models write their own sample.txt first; the check is about the tool, so it runs on the known input
+      sh("printf 'the cat and the dog and THE bird\\nA cat, a dog.\\n' > sample.txt", dir)
       const run = sh('python3 -m wc_tool --file sample.txt --top 3', dir)
       const lines = run.out.trim().split('\n').map((line) => line.trim())
       if (run.status !== 0) return `module failed: ${run.out.slice(-200)}`

@@ -2,6 +2,56 @@
 
 ## Unreleased
 
+- **Each model now runs on the route that really serves it.** Venice's agent
+  route answered all 19 catalogue models with DeepSeek V4.1 Flash Uncensored
+  (measured 2026-12-12), so picking another model changed nothing. Only the
+  models the agent route really runs stay there (`deepseek-v4-1-flash-free`,
+  `deepseek-v4-1-flash`, `z-ai-glm-5-3-flash`); every other model goes to the
+  classic route, which served the model asked for.
+  `VENICE_WEB_CHAT_ROUTE=agent|classic` still forces one route. First reported
+  by @Vednix in #10.
+
+- **OpenCode gets the prompt size a model really reads.** The classic route
+  keeps only the end of a long prompt, about 32k tokens on most models, and
+  says nothing. Each classic-route model now carries its measured window and
+  `venice-web-sync` writes that as the context limit, so OpenCode compacts
+  before the start of the session is lost. Rerun `venice-web-sync` after
+  updating. `usage.prompt_tokens` now counts the tool list, which takes room
+  in the same window.
+
+- **Known limit of the classic route: caret patterns.** Venice rewrites
+  `^4[0-9]` in a model's output as `^1^[0-9]` there. The proxy cannot undo it
+  and now logs a warning when a reply carries that mark.
+  `deepseek-v4-1-flash-free` is not affected. `docs/PROTOCOL.md` §2d.
+
+- **Nine models added**, all `usesCredits: false` in Venice's catalogue on
+  2026-12-12 and answered under their own id: `deepseek-v4-1-flash` and
+  `z-ai-glm-5-3-flash` (agent route, 600k and 400k tokens read),
+  `zai-org-glm-4.7-app`, `olafangensan-glm-4.7-flash-heretic`,
+  `qwen3-coder-480b-a35b-instruct-turbo`, `qwen3-vl-235b-a22b`,
+  `nvidia-nemotron-3-ultra-550b-a55b`,
+  `nvidia-nemotron-3-5-lightning-30b-a3b` and `venice-uncensored-role-play`.
+
+- **Image input only where the model itself sees the image.** For a model
+  without image input Venice answers an image request with
+  `qwen3-5-35b-a3b` and says nothing. Thirteen models are now marked
+  text-only, seven of which were marked as taking images before. Rerun
+  `venice-web-sync`.
+
+- **`deepseek-v4-1-flash-free` is given 240k tokens, not 524k.** A prompt of
+  320k tokens and more was compacted into a summary by Venice; 240k arrived
+  whole.
+
+- **Three models removed.** `zai-org-glm-4.6` and `e2ee-gpt-oss-120b-p` are
+  gone from Venice's catalogue (`modelNotFound`), and `gemma4-uncensored` was
+  answered by a credit-billed model.
+
+- **Judge default is `deepseek-v4-1-flash-free`.** The earlier default,
+  `qwen3-5-35b-a3b`, was answered by DeepSeek on the agent route all along, so
+  this keeps the judge that every measurement ran on.
+
+- **Stress runner works with OpenCode 1.19.** It passed `--standalone`, which
+  that version rejects, so every task failed within a second.
 - **Malformed requests get HTTP 400, not 500.** An empty or non-JSON body, a
   body that is not an object, a missing or unknown model, `messages` that is
   not a non-empty array of messages with a role, and a tool that is not a named
