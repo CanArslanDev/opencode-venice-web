@@ -25,8 +25,10 @@ src/lib/server.mjs            routing + live chunk translation (reasoning, keepa
 src/lib/cookies.mjs           Chromium cookie decryption (macOS Keychain / Linux secret-tool)
 src/lib/lenient-json.mjs      structural JSON reader for broken envelopes (pure)
 src/lib/sanitize.mjs          NUL byte scrubbing + lenient JSON control character repair
+src/lib/log.mjs               request log, warnings, debug.log writer
 test/emulate.test.mjs         unit tests (node --test)
 test/lenient-json.test.mjs    unit tests for the structural JSON reader
+test/sanitize.test.mjs        NUL scrubbing and control character repair
 test/fixtures/real-replies.mjs  real broken model replies (anonymised); every shape must keep parsing
 test/curl.test.mjs            curl transport: helpers, TLS flags, and real curl against a local HTTPS server
 test/imagegen.test.mjs        image generation/editing: validation, instructions, event reader

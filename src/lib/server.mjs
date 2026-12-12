@@ -28,6 +28,7 @@ import {
   MAX_IMAGES,
   imageFromBytes,
   imageFromDataUrl,
+  isRateLimit,
   RequestError,
   requiredToolChoice,
   sseReader,
@@ -734,6 +735,7 @@ export function createServer() {
       if (error instanceof ImageRequestError) return openaiError(res, error.status ?? 400, error.message, 'invalid_request_error')
       if (error instanceof RequestError) return openaiError(res, error.status, error.message, 'invalid_request_error', error.code)
       warn('request error:', error.stack ?? error.message)
+      if (!res.headersSent && isRateLimit(error.message)) return openaiError(res, 429, `Venice rate limit: ${error.message}`, 'rate_limit_error')
       if (!res.headersSent) openaiError(res, 500, error.message)
       else res.end()
     }
