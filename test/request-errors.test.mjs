@@ -170,3 +170,26 @@ test("Venice's rate limit inside a stream is recognised", () => {
     assert.equal(isRateLimit(message), false)
   }
 })
+
+test('a named tool_choice is met only by a call to that tool', () => {
+  const call = (name) => ({ id: 'c1', type: 'function', function: { name, arguments: '{}' } })
+  const other = shouldRetry({ message: { tool_calls: [call('bash')], content: '', sawEnvelope: true }, available: ['bash', 'read'], required: 'read' })
+  assert.equal(other.retry, true)
+  assert.match(other.reminder, /"read"/)
+  const right = shouldRetry({ message: { tool_calls: [call('bash'), call('read')], content: '', sawEnvelope: true }, available: ['bash', 'read'], required: 'read' })
+  assert.equal(right.retry, false)
+  // `required` is met by any call
+  assert.equal(shouldRetry({ message: { tool_calls: [call('bash')], content: '', sawEnvelope: true }, available: ['bash'], required: true }).retry, false)
+})
+
+test('tools that are not an array are a 400, not a crash', () => {
+  for (const tools of [{}, 'x', 5]) {
+    assert.throws(() => toVeniceRequest({ model: DEFAULT_MODEL, messages: [{ role: 'user', content: 'hi' }], tools }), RequestError)
+  }
+})
+
+test('rate limit wording does not match unrelated errors', () => {
+  for (const message of ['could not generate limit reached', 'moderate limits apply']) assert.equal(isRateLimit(message), false)
+  assert.equal(isRateLimit('Rate limit exceeded'), true)
+  assert.equal(isRateLimit('rate-limited by upstream'), true)
+})

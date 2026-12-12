@@ -14,6 +14,7 @@
  * at send time.
  */
 import { randomUUID } from 'node:crypto'
+import { openCodeLimit } from './models.mjs'
 
 export const CLASSIC_PATH = '/api/inference/chat'
 
@@ -57,7 +58,8 @@ const finite = (value) => (typeof value === 'number' && Number.isFinite(value) ?
 /**
  * Sampling settings the classic route honours (the agent route ignores them):
  * `temperature` (0-2), `top_p` and `max_tokens` / `max_completion_tokens`,
- * capped at the model's output limit.
+ * capped at the model's output limit. A `max_tokens` equal to the output
+ * limit `sync` wrote for a windowed model is not forwarded (see below).
  */
 export function samplingOptions(body = {}, model = {}) {
   const out = {}
@@ -66,7 +68,13 @@ export function samplingOptions(body = {}, model = {}) {
   const topP = finite(body.top_p)
   if (topP !== undefined) out.topP = clamp(topP, 0, 1)
   const max = finite(body.max_completion_tokens) ?? finite(body.max_tokens)
-  if (max !== undefined && max > 0) out.maxResponseTokens = Math.floor(model.output ? Math.min(max, model.output) : max)
+  // OpenCode sends the model's configured output limit with every request. For a
+  // model with a measured window that limit is a share of the window, written
+  // by `sync` so OpenCode compacts in time; it is not a wish to cut the reply
+  // there, and a large file write would end mid-envelope. Only another value
+  // is a real cap.
+  const bookkeeping = model.window && max === openCodeLimit(model).output && max < model.output
+  if (max !== undefined && max > 0 && !bookkeeping) out.maxResponseTokens = Math.floor(model.output ? Math.min(max, model.output) : max)
   return out
 }
 

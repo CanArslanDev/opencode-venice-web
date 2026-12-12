@@ -333,3 +333,30 @@ test('a caret pattern the classic route rewrote is recognised', () => {
   // patterns the route leaves alone
   for (const text of ['/^4[0-9]/', 'x^4[a]', '^4(a)', '[4] [^4] ^4^', '^a[0-9]', '', undefined]) assert.equal(hasRewrittenCaret(text), false)
 })
+
+test("the output limit sync wrote for a windowed model is not sent upstream as a cap", () => {
+  const model = MODELS['qwen3-5-35b-a3b']
+  // OpenCode sends limit.output (6400 here) with every request
+  assert.deepEqual(samplingOptions({ max_tokens: openCodeLimit(model).output }, model), {})
+  // any other value is the client's own cap
+  assert.deepEqual(samplingOptions({ max_tokens: 500 }, model), { maxResponseTokens: 500 })
+  assert.deepEqual(samplingOptions({ max_tokens: 99999 }, model), { maxResponseTokens: model.output })
+  // a model whose output limit is already below a fifth of its window keeps the cap
+  const small = MODELS['e2ee-qwen3-vl-30b-a3b-p']
+  assert.deepEqual(samplingOptions({ max_tokens: small.output }, small), { maxResponseTokens: small.output })
+})
+
+test('/v1/models reports the window a model really reads', async () => {
+  const { createServer } = await import('../src/lib/server.mjs')
+  const { createServer: http } = await import('node:http')
+  const server = http(createServer())
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/v1/models`)
+    const byId = Object.fromEntries((await res.json()).data.map((model) => [model.id, model]))
+    assert.equal(byId['qwen3-5-35b-a3b'].context_length, 32000)
+    assert.equal(byId[DEFAULT_MODEL].context_length, 240000)
+  } finally {
+    server.close()
+  }
+})

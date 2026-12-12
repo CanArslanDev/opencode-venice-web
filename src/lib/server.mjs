@@ -36,7 +36,7 @@ import {
   writtenAfterNativeCall,
   NATIVE_LOOP_GAVE_UP,
 } from './emulate.mjs'
-import { MODELS, routeFor, servedAnother } from './models.mjs'
+import { MODELS, openCodeLimit, routeFor, servedAnother } from './models.mjs'
 import { CLASSIC_PATH, classicReader, hasRewrittenCaret, samplingOptions, toClassicRequest } from './classic.mjs'
 import { debugRaw, log, preview, warn } from './log.mjs'
 import { deepStripNulls, repairJsonControlChars } from './sanitize.mjs'
@@ -115,7 +115,8 @@ function modelList() {
       object: 'model',
       owned_by: providerID,
       name: model.name,
-      context_length: model.context,
+      // what the model's route really reads (docs/PROTOCOL.md §2d)
+      context_length: openCodeLimit(model).context,
     })),
   }
 }
@@ -326,7 +327,10 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
 
   if (mapping.emulatedTools) {
     const available = [...mapping.toolNames]
-    const required = requiredToolChoice(body)
+    // a named tool the proxy does not advertise (OpenCode's execute/search
+    // wrappers are hidden) cannot be demanded by name: any call meets it
+    const demanded = requiredToolChoice(body)
+    const required = typeof demanded === 'string' && !mapping.toolNames.has(demanded) ? true : demanded
     let attempt = 0
     const read = (text, collected) => {
       // every attempt, not only the one that is kept: discarded retries are where
@@ -686,7 +690,9 @@ async function handleChat(req, res) {
     res.write('data: [DONE]\n\n')
   } catch (error) {
     warn('stream error:', error.message)
-    res.write(`data: ${JSON.stringify({ error: { message: error.message } })}\n\n`)
+    // the 200 is already sent, so the error object is the only place a client can see a rate limit
+    const limited = isRateLimit(error.message)
+    res.write(`data: ${JSON.stringify({ error: { message: limited ? `Venice rate limit: ${error.message}` : error.message, type: limited ? 'rate_limit_error' : 'venice_web_error', ...(limited ? { code: 'rate_limit_exceeded' } : {}) } })}\n\n`)
   } finally {
     stopKeepalive()
   }
@@ -735,7 +741,7 @@ export function createServer() {
       if (error instanceof ImageRequestError) return openaiError(res, error.status ?? 400, error.message, 'invalid_request_error')
       if (error instanceof RequestError) return openaiError(res, error.status, error.message, 'invalid_request_error', error.code)
       warn('request error:', error.stack ?? error.message)
-      if (!res.headersSent && isRateLimit(error.message)) return openaiError(res, 429, `Venice rate limit: ${error.message}`, 'rate_limit_error')
+      if (!res.headersSent && isRateLimit(error.message)) return openaiError(res, 429, `Venice rate limit: ${error.message}`, 'rate_limit_error', 'rate_limit_exceeded')
       if (!res.headersSent) openaiError(res, 500, error.message)
       else res.end()
     }
