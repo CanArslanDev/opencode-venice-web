@@ -34,7 +34,7 @@ export class RequestError extends Error {
  * in an hour). Answered as HTTP 429 so a client backs off instead of treating
  * it as a server fault.
  */
-export const isRateLimit = (message) => /\(429\)|too many requests|rate.?limit/i.test(String(message ?? ''))
+export const isRateLimit = (message) => /\(429\)|too many requests|\brate[ -]?limit/i.test(String(message ?? ''))
 
 /**
  * What `tool_choice` demands: `true` for `required`, a function name for
@@ -256,7 +256,10 @@ export function shouldRetry({ message, lastRole, available = [], required = null
       reminder: invalidCallReminder(message.problems, available),
     }
   }
-  if (required && !message.tool_calls) {
+  const calls = message.tool_calls ?? []
+  // a named choice is met only by a call to that tool, `required` by any call
+  const met = required === true ? calls.length > 0 : calls.some((call) => call?.function?.name === required)
+  if (required && !met) {
     const name = required === true ? null : required
     return { retry: true, reason: `tool_choice requires ${name ? `a ${name} call` : 'a tool call'}`, reminder: requiredToolReminder(name) }
   }
@@ -559,6 +562,7 @@ export function toVeniceRequest(body) {
     throw new RequestError('every message must be an object with a role')
   }
 
+  if (body.tools != null && !Array.isArray(body.tools)) throw new RequestError('tools must be an array')
   let tools = body.tool_choice === 'none' ? [] : (body.tools ?? [])
   const direct = tools.filter((tool) => tool?.function?.name && !WRAPPER_TOOLS.has(tool.function.name))
   if (direct.length) tools = direct

@@ -4,7 +4,22 @@
 
 - **Venice's rate limit is answered as HTTP 429.** Inside a stream it arrives
   as an error event (`Upstream error (429)`), which the proxy passed on as a
-  500; clients now see `429 rate_limit_error` and back off.
+  500; clients now see `429 rate_limit_error` and back off. A streamed reply
+  has already sent its 200, so there the error object carries
+  `type: rate_limit_error`.
+
+- **A named `tool_choice` is met only by a call to that tool.** A call to
+  another tool used to pass. A named tool the proxy hides (OpenCode's
+  `execute`/`search` wrappers) is treated as `required`.
+
+- **The synced output limit no longer cuts replies on the classic route.**
+  OpenCode sends the model's configured output limit as `max_tokens` with
+  every request; for a model with a measured window that limit is only there
+  so OpenCode compacts in time, and it is not forwarded. Any other
+  `max_tokens` still is.
+
+- **`GET /v1/models` reports the measured window** as `context_length`, and
+  `tools` that is not an array is a 400 instead of a 500.
 
 - **Each model now runs on the route that really serves it.** Venice's agent
   route answered all 19 catalogue models with DeepSeek V4.1 Flash Uncensored
