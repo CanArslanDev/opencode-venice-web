@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-12
 
 - **Venice's rate limit is answered as HTTP 429.** Inside a stream it arrives
   as an error event (`Upstream error (429)`), which the proxy passed on as a
