@@ -52,6 +52,23 @@
 
 - **Stress runner works with OpenCode 1.19.** It passed `--standalone`, which
   that version rejects, so every task failed within a second.
+- **Malformed requests get HTTP 400, not 500.** An empty or non-JSON body, a
+  body that is not an object, a missing or unknown model, `messages` that is
+  not a non-empty array of messages with a role, and a tool that is not a named
+  function used to come back as `500`, which OpenAI clients retry. They are now
+  `400 invalid_request_error` (`code: model_not_found` for an unknown model).
+
+- **`tool_choice: "required"` and a named function are enforced.** The choice
+  was only written into the prompt, and a model asked to call a tool often
+  answered in text instead (3 of 3 times in testing). A reply without a tool
+  call is now retried with a reminder naming what is required, within the usual
+  retry budget (5 of 5 after the change).
+
+- **An image that is not an image is refused before it reaches Venice.** A
+  base64 data URL whose bytes are not a PNG, JPEG, GIF or WebP file made Venice
+  answer with a bare "Stream error" (`500` on chat, `502` on image edits). Chat
+  and image edits now answer `400` saying the image could not be read. The bytes
+  decide, not the declared type, so a JPEG sent as `image/png` still works.
 
 - **`sync` keeps a proxy address on another machine.** A `baseURL` that points
   at another host (the proxy on a server or VM) used to be overwritten with

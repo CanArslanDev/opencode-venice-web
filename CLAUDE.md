@@ -35,6 +35,7 @@ test/sync.test.mjs            sync: which proxy address is written or kept (runs
 test/tokens.test.mjs          prompt token estimate: images by pixel size, never base64 as text
 test/images.test.mjs          image input: data URLs, which images are sent, placement, multipart encoding
 test/server-loop.test.mjs     Venice tool-loop detection in collectStream (fake SSE)
+test/request-errors.test.mjs  400s for malformed requests and unreadable images, tool_choice enforcement (incl. a local HTTP server)
 test/smoke.mjs                end-to-end check against a running proxy
 scripts/stress/               multilingual OpenCode stress tasks with their own verification (not in npm test)
 docs/PROTOCOL.md              upstream protocol + why tools are emulated + measurements

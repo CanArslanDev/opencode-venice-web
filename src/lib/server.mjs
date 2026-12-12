@@ -28,6 +28,8 @@ import {
   MAX_IMAGES,
   imageFromBytes,
   imageFromDataUrl,
+  RequestError,
+  requiredToolChoice,
   sseReader,
   toVeniceRequest,
   writtenAfterNativeCall,
@@ -57,8 +59,8 @@ const json = (res, status, payload) => {
   res.writeHead(status, { 'content-type': 'application/json' })
   res.end(JSON.stringify(payload))
 }
-const openaiError = (res, status, message, type = 'venice_web_error') =>
-  json(res, status, { error: { message, type } })
+const openaiError = (res, status, message, type = 'venice_web_error', code = undefined) =>
+  json(res, status, { error: { message, type, ...(code ? { code } : {}) } })
 
 /** Largest request body the image routes accept. */
 const MAX_IMAGE_BODY = 64 * 1024 * 1024
@@ -92,8 +94,15 @@ function parseJsonText(raw) {
   }
 }
 
+/** The chat request body; a body that is empty or not JSON is the client's error (400). */
 async function readJson(req) {
-  return parseJsonText((await readRaw(req)).toString('utf8'))
+  const raw = (await readRaw(req)).toString('utf8')
+  if (!raw.trim()) throw new RequestError('the request body is empty')
+  try {
+    return parseJsonText(raw)
+  } catch (error) {
+    throw new RequestError(`the request body is not valid JSON: ${error.message}`)
+  }
 }
 
 /** Model catalog in OpenAI shape. */
@@ -316,6 +325,7 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
 
   if (mapping.emulatedTools) {
     const available = [...mapping.toolNames]
+    const required = requiredToolChoice(body)
     let attempt = 0
     const read = (text, collected) => {
       // every attempt, not only the one that is kept: discarded retries are where
@@ -357,7 +367,7 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
     let pending = null
     let loopRepeats = 0
     for (;;) {
-      let decision = pending ?? shouldRetry({ message, lastRole: last?.role, available })
+      let decision = pending ?? shouldRetry({ message, lastRole: last?.role, available, required })
       pending = null
       if (decision.judge) {
         if (!judgeEnabled || judged >= 2) break
@@ -722,6 +732,7 @@ export function createServer() {
     } catch (error) {
       if (error instanceof SignInError) return openaiError(res, 401, error.message)
       if (error instanceof ImageRequestError) return openaiError(res, error.status ?? 400, error.message, 'invalid_request_error')
+      if (error instanceof RequestError) return openaiError(res, error.status, error.message, 'invalid_request_error', error.code)
       warn('request error:', error.stack ?? error.message)
       if (!res.headersSent) openaiError(res, 500, error.message)
       else res.end()
