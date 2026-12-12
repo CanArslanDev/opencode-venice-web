@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Venice's rate limit is answered as HTTP 429.** Inside a stream it arrives
+  as an error event (`Upstream error (429)`), which the proxy passed on as a
+  500; clients now see `429 rate_limit_error` and back off.
+
 - **Each model now runs on the route that really serves it.** Venice's agent
   route answered all 19 catalogue models with DeepSeek V4.1 Flash Uncensored
   (measured 2026-12-12), so picking another model changed nothing. Only the

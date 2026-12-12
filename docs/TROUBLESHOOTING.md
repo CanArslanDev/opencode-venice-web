@@ -239,6 +239,10 @@ Venice refuses the agent route for this account. The classic route may still wor
 
 Venice served another model than the one the request named. The agent route does this silently for models it does not run itself, which is why the proxy sends only the three models it runs there. On the classic route Venice answers a request that carries an image with `qwen3-5-35b-a3b` when the model has no image input. If you see this line, either `VENICE_WEB_CHAT_ROUTE` is set, an image went to a text-only model (rerun `venice-web-sync`, which marks those models text-only), or Venice changed which models a route serves (`docs/PROTOCOL.md` §2d).
 
+## `429 Venice rate limit`
+
+Venice limits how fast one account may send chat requests; it showed up after a few hundred requests within an hour (2026-12-12), as `Upstream error (429)` inside the stream. The proxy answers it as HTTP 429. Wait a minute and retry; lower the number of parallel sessions if it keeps happening.
+
 ## A regex the model wrote has `^1^[` in it
 
 The classic route rewrites `^4[0-9]` in a model's output as `^1^[0-9]` (Venice reads it as a citation; `docs/PROTOCOL.md` §2d). The proxy logs `the classic route rewrote a caret pattern` when it sees one but cannot restore the number. The agent-route models (`deepseek-v4-1-flash-free`, `deepseek-v4-1-flash`, `z-ai-glm-5-3-flash`) are not affected; with another model, fix the pattern by hand or ask for `[4][0-9][0-9]` instead of `^4[0-9][0-9]`.

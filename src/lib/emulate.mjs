@@ -28,6 +28,15 @@ export class RequestError extends Error {
 }
 
 /**
+ * True when an upstream failure is Venice's rate limit. Inside a stream it
+ * arrives as an error event, not as an HTTP status: `activity 'agent-node'
+ * failed: Upstream error (429)` (seen 2026-12-12 after a few hundred requests
+ * in an hour). Answered as HTTP 429 so a client backs off instead of treating
+ * it as a server fault.
+ */
+export const isRateLimit = (message) => /\(429\)|too many requests|rate.?limit/i.test(String(message ?? ''))
+
+/**
  * What `tool_choice` demands: `true` for `required`, a function name for
  * `{type:'function', function:{name}}`, `null` when no call is required.
  */

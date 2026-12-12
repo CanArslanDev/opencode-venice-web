@@ -171,6 +171,9 @@ All environment variables are optional; the defaults are what the installer uses
 | `VENICE_WEB_CURL` | `curl` | curl binary to use |
 | `VENICE_WEB_CURL_TLS_ARGS` | auto | extra TLS flags for curl, space separated; auto is `--tlsv1.3` for an OpenSSL build (Linux) and nothing otherwise, empty sends none |
 | `VENICE_WEB_TIMEOUT` | `900000` | per-request upstream timeout (ms) |
+| `VENICE_WEB_CF_RETRIES` | `2` | how often a request that Cloudflare answers with its challenge page is sent again |
+| `VENICE_WEB_CF_RETRY_DELAY` | `750` | wait before the first of those retries (ms); it grows with each one |
+| `VENICE_WEB_PROVIDER_ID` | `venice-web` | provider name `sync` writes into the OpenCode config |
 | `VENICE_WEB_JUDGE` | on | `0` turns off the judge that checks whether a turn may end |
 | `VENICE_WEB_JUDGE_MODEL` | `deepseek-v4-1-flash-free` | model for the judge (empty: the request's own model) |
 | `VENICE_WEB_JUDGE_TIMEOUT` | `45000` | judge timeout (ms); a late judge keeps the reply |

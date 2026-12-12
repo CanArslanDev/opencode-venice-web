@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import { createServer as createHttpServer } from 'node:http'
 import {
   RequestError,
+  isRateLimit,
   looksLikeImage,
   imageFromDataUrl,
   parseToolReply,
@@ -159,4 +160,13 @@ test('the server answers malformed requests with 400 invalid_request_error', asy
   const edit = await post('/v1/images/edits', JSON.stringify({ prompt: 'x', image: 'data:image/png;base64,AAAA' }))
   assert.equal(edit.status, 400)
   assert.equal(edit.body.error.type, 'invalid_request_error')
+})
+
+test("Venice's rate limit inside a stream is recognised", () => {
+  // the error event of a real stream, 2026-12-12
+  assert.equal(isRateLimit("activity 'agent-node' failed: Upstream error (429)"), true)
+  assert.equal(isRateLimit('Too Many Requests'), true)
+  for (const message of ['Stream error', "activity 'agent-node' failed: Upstream error (500)", 'the Venice stream ended before response.completed', '', undefined]) {
+    assert.equal(isRateLimit(message), false)
+  }
 })
