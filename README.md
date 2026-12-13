@@ -19,6 +19,14 @@ OpenCode ──HTTP──> 127.0.0.1:3456  ──HTTPS + your session cookie─�
 - Images work on the 12 models that take them: attach a screenshot in OpenCode and the model sees it, also while it works through tool calls.
 - Zero runtime dependencies. Node 22+ and the system `curl` (preinstalled on macOS and most Linux distributions).
 
+<a href="https://www.star-history.com/?repos=canarslandev%2Fopencode-venice-web&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=canarslandev/opencode-venice-web&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=canarslandev/opencode-venice-web&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=canarslandev/opencode-venice-web&type=date&legend=top-left" />
+ </picture>
+</a>
+
 ---
 
 ## Quick start
