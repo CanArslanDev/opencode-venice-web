@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { clientFromString, veniceAuthFromString } from '../src/lib/cookies.mjs'
-import { isWalletSession } from '../src/lib/venice.mjs'
+import { captureRotatedCookies, isWalletSession, sessionCookie } from '../src/lib/venice.mjs'
 
 const veniceModule = pathToFileURL(fileURLToPath(new URL('../src/lib/venice.mjs', import.meta.url))).href
 
@@ -70,4 +70,54 @@ test('a Clerk session file still works, and an incomplete one is a sign-in error
     { ok: true, authType: null, hasVeniceAuth: false, hasClient: true },
   )
   assert.deepEqual(readSessionWith({ userAgent: 'UA' }), { ok: false, signIn: true })
+})
+
+test('sessionCookie sends exactly the session cookie(s), Clerk shape unchanged', () => {
+  // byte-identical to the pre-wallet header for a Clerk session
+  assert.equal(sessionCookie({ client: 'c' }), '__client=c')
+  assert.equal(sessionCookie({ veniceAuth: 'w' }), '__venice-auth.session-token=w')
+  assert.equal(sessionCookie({ client: 'c', veniceAuth: 'w' }), '__client=c; __venice-auth.session-token=w')
+  assert.equal(sessionCookie({}), '')
+})
+
+test('captureRotatedCookies keeps rotated Clerk and wallet cookies and ignores the rest', () => {
+  const headers = new Headers()
+  headers.append('set-cookie', '__client=new-clerk; Path=/; HttpOnly')
+  headers.append('set-cookie', '__venice-auth.session-token=new-wallet; Path=/')
+  headers.append('set-cookie', '__cf_bm=cloudflare; Path=/')
+  const session = { client: 'old-clerk', veniceAuth: 'old-wallet' }
+  assert.equal(captureRotatedCookies(session, headers), true)
+  assert.deepEqual(session, { client: 'new-clerk', veniceAuth: 'new-wallet' })
+  // unchanged values are not a change (no session rewrite on every request)
+  assert.equal(captureRotatedCookies(session, headers), false)
+})
+
+// Same subprocess pattern as readSessionWith: mintToken must not touch the
+// network for a wallet session, because there is no Clerk JWT to mint (and
+// inference must never send the opaque wallet token as a Bearer).
+function mintWith(state) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'wallet-mint-test-'))
+  try {
+    const file = path.join(dir, 'session.json')
+    writeFileSync(file, JSON.stringify(state))
+    const runner = path.join(dir, 'runner.mjs')
+    writeFileSync(runner, `
+      import { mintToken } from ${JSON.stringify(veniceModule)}
+      const access = await mintToken()
+      console.log(JSON.stringify({ isNull: access === null, type: typeof access }))
+    `)
+    const run = spawnSync(process.execPath, [runner], {
+      encoding: 'utf8',
+      env: { ...process.env, VENICE_WEB_SESSION: file },
+    })
+    assert.equal(run.status, 0, run.stderr)
+    return JSON.parse(run.stdout.trim())
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+test('mintToken returns null for a wallet session, so no Bearer header is sent', () => {
+  const state = { version: 1, authType: 'venice-auth', userAgent: 'UA', veniceAuth: 'tok', uid: '0xabc', email: '' }
+  assert.deepEqual(mintWith(state), { isNull: true, type: 'object' })
 })

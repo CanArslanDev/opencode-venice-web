@@ -52,7 +52,7 @@ browser cookie jar                     your machine                Venice
 * A single block is often transient: the session is fine and the same request passes a moment later. `veneziaFetch()` therefore sends a blocked curl (or Clerk) request again, up to `VENICE_WEB_CF_RETRIES` times (default 2) with a growing pause (`VENICE_WEB_CF_RETRY_DELAY`, default 750 ms, then twice that). Node fetch on the inference host is blocked every time and is not retried.
 * If a request is still challenged after that, the proxy raises a `SignInError` which surfaces as **HTTP 401** with a "refresh the cookies" message.
 
-Session discovery (`GET /v1/client`) yields the active session id and account. It picks the session matching the stored `uid` when several exist. Wallet sessions have no Clerk client to discover; `fetchWalletIdentity()` reads the account (`address`) from `venice.ai/api/auth/session` instead — a direct curl call, since that origin is outside `veneziaFetch`'s allowlist and login runs before a session file exists.
+Session discovery (`GET /v1/client`) yields the active session id and account. It picks the session matching the stored `uid` when several exist. Wallet sessions have no Clerk client to discover; `fetchWalletIdentity()` reads the account (`address`) from `venice.ai/api/auth/session` instead — a direct call (fetch first, curl on a Cloudflare challenge), since that origin is outside `veneziaFetch`'s allowlist and login runs before a session file exists.
 
 ## 2. Inference request
 

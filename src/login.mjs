@@ -73,7 +73,7 @@ async function main() {
     try { client = clientFromString(options.cookie) } catch { /* maybe a wallet cookie only */ }
     try { veniceAuth = veniceAuthFromString(options.cookie) } catch { /* maybe a Clerk cookie only */ }
     if (!client && !veniceAuth) {
-      throw new Error('no __client or __venice-auth.session-token cookie found in the given value')
+      throw new Error('no __client or __venice-auth.session-token cookie found in the given value (copy __client from a clerk.venice.ai request, or __venice-auth.session-token from any venice.ai request)')
     }
   } else {
     const found = findCookies({ browser: options.browser, profile: options.profile })
@@ -98,6 +98,7 @@ async function main() {
     warn('keep this file private: it contains a live session cookie.')
   }
 
+  let clerkError = null
   if (client) {
     try {
       const { session, email, uid } = await resolveAccount(client, userAgent)
@@ -107,19 +108,30 @@ async function main() {
       done()
       return
     } catch (error) {
-      // A wallet sign-in leaves the Clerk client signed out; fall through to the wallet session.
-      if (!veniceAuth || !error.message.includes('no active Venice session')) throw error
-      warn('no Clerk session in these cookies; using the wallet session instead')
+      clerkError = error
     }
   }
 
-  if (!veniceAuth) throw new Error('no active Venice session found in those cookies')
+  if (!veniceAuth) {
+    if (clerkError) throw clerkError
+    throw new Error('no active Venice session found in those cookies')
+  }
 
-  const identity = await fetchWalletIdentity(veniceAuth, userAgent)
-  const short = identity.uid.length > 12 ? `${identity.uid.slice(0, 6)}…${identity.uid.slice(-4)}` : identity.uid
-  writeSession({ version: 1, authType: 'venice-auth', source, userAgent, veniceAuth, uid: identity.uid, email: identity.email })
-  log(`signed in as wallet ${short} (via ${source})`)
-  done()
+  // A wallet sign-in leaves the Clerk client signed out (and a stale __client
+  // next to a live wallet cookie fails the Clerk check outright), so any
+  // Clerk-side failure falls through to the wallet cookie. When both fail,
+  // the original Clerk error is the more useful one and is what surfaces.
+  try {
+    const identity = await fetchWalletIdentity(veniceAuth, userAgent)
+    const short = identity.uid.length > 12 ? `${identity.uid.slice(0, 6)}…${identity.uid.slice(-4)}` : identity.uid
+    writeSession({ version: 1, authType: 'venice-auth', source, userAgent, veniceAuth, uid: identity.uid, email: identity.email })
+    if (clerkError) warn('no usable Clerk session in these cookies; using the wallet session instead')
+    log(`signed in as wallet ${short} (via ${source})`)
+    done()
+  } catch (error) {
+    if (clerkError) throw clerkError
+    throw error
+  }
 }
 
 main().catch((error) => {

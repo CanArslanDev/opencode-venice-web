@@ -46,7 +46,7 @@ export class SignInError extends Error {
 /** Wallet sign-ins carry Venice's own session cookie instead of a Clerk session. */
 export const isWalletSession = (session) => session.authType === 'venice-auth'
 
-function sessionCookie(session) {
+export function sessionCookie(session) {
   const parts = []
   if (session.client) parts.push(`__client=${session.client}`)
   if (session.veniceAuth) parts.push(`__venice-auth.session-token=${session.veniceAuth}`)
@@ -54,21 +54,60 @@ function sessionCookie(session) {
 }
 
 /**
+ * Keeps rotated session cookies from a response (Clerk rotates `__client`
+ * while it is used; Venice may rotate the wallet cookie the same way).
+ * Returns true when a stored value changed.
+ */
+export function captureRotatedCookies(session, headers) {
+  let changed = false
+  for (const cookie of headers.getSetCookie()) {
+    for (const [name, field] of [['__client', 'client'], ['__venice-auth.session-token', 'veniceAuth']]) {
+      if (!cookie.startsWith(`${name}=`)) continue
+      const value = cookie.slice(name.length + 1).split(';')[0]
+      if (value && value !== session[field]) {
+        session[field] = value
+        changed = true
+      }
+    }
+  }
+  return changed
+}
+
+/**
  * Identifies a wallet session via venice.ai's Auth.js session endpoint
  * (answers `{ user, expires, address, chainId }` for a wallet sign-in).
  */
 export async function fetchWalletIdentity(veniceAuth, userAgent) {
-  // Direct curlFetch, not veneziaFetch: this runs before any session file
-  // exists (login), and venice.ai itself is outside veneziaFetch's allowlist.
-  const response = await curlFetch('https://venice.ai/api/auth/session', {
-    headers: {
-      'user-agent': userAgent,
-      origin: 'https://venice.ai',
-      referer: 'https://venice.ai/',
-      cookie: `__venice-auth.session-token=${veniceAuth}`,
-    },
-    signal: AbortSignal.timeout(30000),
-  })
+  // Direct call, not veneziaFetch: this runs before any session file exists
+  // (login), and venice.ai itself is outside veneziaFetch's allowlist. Fetch
+  // first (login historically needed no curl), curl on a Cloudflare challenge
+  // or when fetch cannot reach the host.
+  const url = 'https://venice.ai/api/auth/session'
+  const headers = {
+    'user-agent': userAgent,
+    origin: 'https://venice.ai',
+    referer: 'https://venice.ai/',
+    cookie: `__venice-auth.session-token=${veniceAuth}`,
+  }
+  const viaCurl = () => curlFetch(url, { headers, signal: AbortSignal.timeout(30000) })
+  let response
+  try {
+    response = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(30000) })
+  } catch (error) {
+    if (!findCurl()) throw new SignInError(`wallet session check failed (${error.message}); sign in to venice.ai again`)
+    response = await viaCurl()
+  }
+  if (isCloudflareBlock(response.status, response.headers)) {
+    await response.body?.cancel().catch(() => {})
+    if (!findCurl()) {
+      throw new SignInError('wallet session check was challenged by Cloudflare; install curl or try again later')
+    }
+    response = await viaCurl()
+    if (isCloudflareBlock(response.status, response.headers)) {
+      await response.body?.cancel().catch(() => {})
+      throw new SignInError('wallet session check was challenged by Cloudflare; try again later')
+    }
+  }
   if (!response.ok) throw new SignInError(`wallet session check failed (HTTP ${response.status}); sign in to venice.ai again`)
   const data = await response.json().catch(() => null)
   const uid = data?.address ?? data?.user?.id ?? null
@@ -141,18 +180,7 @@ export async function veneziaFetch(url, init = {}) {
         : await fetch(url, { ...init, headers, redirect: 'error', signal })
 
     // Clerk rotates __client while it is used; keep the newer value.
-    let changed = false
-    for (const cookie of response.headers.getSetCookie()) {
-      for (const [name, field] of [['__client', 'client'], ['__venice-auth.session-token', 'veniceAuth']]) {
-        if (!cookie.startsWith(`${name}=`)) continue
-        const value = cookie.slice(name.length + 1).split(';')[0]
-        if (value && value !== session[field]) {
-          session[field] = value
-          changed = true
-        }
-      }
-    }
-    if (changed) await saveSession()
+    if (captureRotatedCookies(session, response.headers)) await saveSession()
     return response
   }
 
