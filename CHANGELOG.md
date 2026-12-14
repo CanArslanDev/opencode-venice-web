@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Wallet sign-in works.** Signing in to venice.ai with a wallet creates no Clerk
+  session (Clerk reports the browser signed out), so login used to fail with
+  "no active Venice session found in those cookies". The wallet session lives in
+  Venice's own `__venice-auth.session-token` cookie instead; `venice-web-login`
+  now falls back to it (verified against `venice.ai/api/auth/session`, which
+  answers with the wallet `address`), and the proxy authenticates inference by
+  cookie alone on both routes. A `401` on that cookie surfaces as a sign-in
+  error telling you to sign in again.
+
 ## 0.2.0 - 2026-12-12
 
 - **Venice's rate limit is answered as HTTP 429.** Inside a stream it arrives

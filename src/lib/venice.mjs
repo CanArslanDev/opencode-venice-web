@@ -4,7 +4,9 @@
  *
  * The web app authenticates with a long lived Clerk `__client` cookie, which is
  * exchanged for a ~60 second session JWT. This module owns that exchange and
- * keeps the cookie rotation that Clerk performs while it happens.
+ * keeps the cookie rotation that Clerk performs while it happens. Wallet
+ * sign-ins have no Clerk session: they carry Venice's own
+ * `__venice-auth.session-token` cookie instead and authenticate by cookie alone.
  */
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
@@ -41,10 +43,43 @@ export class SignInError extends Error {
   }
 }
 
+/** Wallet sign-ins carry Venice's own session cookie instead of a Clerk session. */
+export const isWalletSession = (session) => session.authType === 'venice-auth'
+
+function sessionCookie(session) {
+  const parts = []
+  if (session.client) parts.push(`__client=${session.client}`)
+  if (session.veniceAuth) parts.push(`__venice-auth.session-token=${session.veniceAuth}`)
+  return parts.join('; ')
+}
+
+/**
+ * Identifies a wallet session via venice.ai's Auth.js session endpoint
+ * (answers `{ user, expires, address, chainId }` for a wallet sign-in).
+ */
+export async function fetchWalletIdentity(veniceAuth, userAgent) {
+  // Direct curlFetch, not veneziaFetch: this runs before any session file
+  // exists (login), and venice.ai itself is outside veneziaFetch's allowlist.
+  const response = await curlFetch('https://venice.ai/api/auth/session', {
+    headers: {
+      'user-agent': userAgent,
+      origin: 'https://venice.ai',
+      referer: 'https://venice.ai/',
+      cookie: `__venice-auth.session-token=${veniceAuth}`,
+    },
+    signal: AbortSignal.timeout(30000),
+  })
+  if (!response.ok) throw new SignInError(`wallet session check failed (HTTP ${response.status}); sign in to venice.ai again`)
+  const data = await response.json().catch(() => null)
+  const uid = data?.address ?? data?.user?.id ?? null
+  if (!uid) throw new SignInError('no wallet session found; sign in to venice.ai with your wallet, then run the login command again')
+  return { uid, email: data?.user?.email ?? '' }
+}
+
 export async function readSession() {
   const raw = await readFile(sessionFile, 'utf8')
   const data = JSON.parse(raw)
-  if (!data.client || !data.userAgent) {
+  if (!data.userAgent || (!data.client && !data.veniceAuth)) {
     throw new SignInError(`session file is incomplete (${sessionFile}); run the login command again`)
   }
   return data
@@ -83,9 +118,9 @@ export function transportFor(url) {
 }
 
 /**
- * Fetch with the headers the Venice web app sends. Only the `__client` cookie is
- * sent, so Cloudflare's `cf_clearance` (which is bound to the browser) cannot
- * invalidate the session.
+ * Fetch with the headers the Venice web app sends. Only the session cookie(s)
+ * are sent, so Cloudflare's `cf_clearance` (which is bound to the browser)
+ * cannot invalidate the session.
  */
 export async function veneziaFetch(url, init = {}) {
   assertDestination(url)
@@ -98,7 +133,7 @@ export async function veneziaFetch(url, init = {}) {
     headers.set('user-agent', session.userAgent)
     headers.set('origin', 'https://venice.ai')
     headers.set('referer', 'https://venice.ai/')
-    headers.set('cookie', `__client=${session.client}`)
+    headers.set('cookie', sessionCookie(session))
 
     const response =
       client === 'curl'
@@ -106,14 +141,18 @@ export async function veneziaFetch(url, init = {}) {
         : await fetch(url, { ...init, headers, redirect: 'error', signal })
 
     // Clerk rotates __client while it is used; keep the newer value.
-    const rotated = response.headers.getSetCookie().find((cookie) => cookie.startsWith('__client='))
-    if (rotated) {
-      const value = rotated.slice('__client='.length).split(';')[0]
-      if (value && value !== session.client) {
-        session.client = value
-        await saveSession()
+    let changed = false
+    for (const cookie of response.headers.getSetCookie()) {
+      for (const [name, field] of [['__client', 'client'], ['__venice-auth.session-token', 'veniceAuth']]) {
+        if (!cookie.startsWith(`${name}=`)) continue
+        const value = cookie.slice(name.length + 1).split(';')[0]
+        if (value && value !== session[field]) {
+          session[field] = value
+          changed = true
+        }
       }
     }
+    if (changed) await saveSession()
     return response
   }
 
@@ -136,8 +175,14 @@ export async function veneziaFetch(url, init = {}) {
   return response
 }
 
-/** Reads the active session id and account from Clerk. */
+/** Reads the active session id and account from Clerk (wallet sessions via venice.ai's own auth). */
 async function ensureSessionIdentity(session) {
+  if (isWalletSession(session)) {
+    const identity = await fetchWalletIdentity(session.veniceAuth, session.userAgent)
+    session.uid = identity.uid
+    if (identity.email) session.email = identity.email
+    return session
+  }
   const response = await veneziaFetch(`${clerkBase}/v1/client${clerkVersion}`)
   if (!response.ok) throw new SignInError(`Clerk rejected the stored session (HTTP ${response.status})`)
   const data = await response.json()
@@ -158,6 +203,8 @@ async function ensureSessionIdentity(session) {
  */
 export async function mintToken({ force = false } = {}) {
   const session = await loadSession()
+  // Wallet sessions authenticate by cookie alone; there is no Clerk JWT to mint.
+  if (isWalletSession(session)) return null
   if (!force && session.access && session.expires > Date.now() + tokenRefreshSkewMs) return session.access
   if (tokenFlight) return tokenFlight
 
@@ -246,7 +293,8 @@ export async function upstreamChat(body, route = INFERENCE_PATH, signal, files =
   for (let attempt = 0; attempt < 2; attempt++) {
     const access = await mintToken({ force: attempt > 0 })
     const headers = {
-      authorization: `Bearer ${access}`,
+      // Wallet sessions have no Clerk JWT; the session cookie (sent by veneziaFetch) is the credential.
+      ...(access ? { authorization: `Bearer ${access}` } : {}),
       'content-type': contentType,
       // no `accept: text/event-stream`: Cloudflare blocks the route with it, and
       // the backend streams SSE without it anyway
@@ -266,6 +314,10 @@ export async function upstreamChat(body, route = INFERENCE_PATH, signal, files =
     if (response.status === 401 && attempt === 0) {
       await response.body?.cancel()
       continue
+    }
+    if (isWalletSession(session) && response.status === 401) {
+      await response.body?.cancel()
+      throw new SignInError('wallet session expired or rejected; sign in to venice.ai again and run the login command')
     }
     return response
   }
