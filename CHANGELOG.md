@@ -10,6 +10,14 @@
   answers with the wallet `address`), and the proxy authenticates inference by
   cookie alone on both routes. A `401` on that cookie surfaces as a sign-in
   error telling you to sign in again.
+- **A tool turn that loops on every attempt gets one try on the classic
+  route.** When Venice's agent route runs its own tool loop on every attempt,
+  the proxy used to end the turn with a note to send "continue". It now asks
+  the classic route once more (same model, reasoning off, no server-side tool
+  loop), but only while the prompt fits what that route reads of the model
+  (`classicWindow`, about 34k tokens for `deepseek-v4-1-flash-free` on a Pro
+  account), since it drops the start of a longer prompt without a word. A
+  final answer from it goes past the judge like any other.
 
 ## 0.2.0 - 2026-12-12
 
