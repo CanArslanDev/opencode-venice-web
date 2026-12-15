@@ -13,7 +13,7 @@ OpenCode ──HTTP──> 127.0.0.1:3456  ──HTTPS + your session cookie─�
                      venice.ai web models, unlimited
 ```
 
-- No API key, no credits, no password stored: only the browser's long-lived Clerk `__client` cookie.
+- No API key, no credits, no password stored: only the browser's long-lived Clerk `__client` cookie (or Venice's own session cookie after a wallet sign-in).
 - 25 free web models (DeepSeek, Qwen, GLM, Gemma, Nemotron, Aion, TEE-hosted variants), each sent to the Venice route that really runs it.
 - Tool calling works: OpenCode's `read`/`write`/`edit`/`shell`/`glob`/`grep` tools are emulated through a JSON envelope (see [docs/PROTOCOL.md](docs/PROTOCOL.md)).
 - Images work on the 12 models that take them: attach a screenshot in OpenCode and the model sees it, also while it works through tool calls.
@@ -73,8 +73,8 @@ curl -s 127.0.0.1:3456/health
 
 | Step | Endpoint | Notes |
 | --- | --- | --- |
-| Session cookie | `venice.ai` cookie jar | long-lived Clerk `__client`, read straight out of the browser |
-| Session JWT | `POST clerk.venice.ai/v1/client/sessions/<id>/tokens` | ~60 s lifetime, refreshed by the proxy, single-flight |
+| Session cookie | `venice.ai` cookie jar | long-lived Clerk `__client` (email/Google sign-in) or `__venice-auth.session-token` (wallet sign-in), read straight out of the browser |
+| Session JWT | `POST clerk.venice.ai/v1/client/sessions/<id>/tokens` | ~60 s lifetime, refreshed by the proxy, single-flight; wallet sessions authenticate by cookie alone and skip this step |
 | Client attestation | `POST outerface.venice.ai/api/app/user/client_attestation/mint` | short-lived token, cached 5 minutes |
 | Inference | `POST outerface.venice.ai/api/inference/chat/agents/ad-hoc` | newline-delimited SSE; the three models Venice's agent runs |
 | Inference | `POST outerface.venice.ai/api/inference/chat` | one JSON object per line; every other model |
@@ -149,7 +149,7 @@ curl -s 127.0.0.1:3456/v1/images/edits -F image=@photo.png -F 'prompt=make the s
 | `node src/proxy.mjs` | run the proxy in the foreground |
 | `node src/login.mjs` | (re)read the browser cookie and store the session |
 | `node src/login.mjs --browser brave` | pick a browser explicitly |
-| `node src/login.mjs --cookie "__client=…" --ua "Mozilla/5.0 …"` | manual mode for unsupported browsers |
+| `node src/login.mjs --cookie "__client=…" --ua "Mozilla/5.0 …"` | manual mode for unsupported browsers (wallet sign-in: pass `__venice-auth.session-token=…` instead) |
 | `node src/sync.mjs` | add/update the OpenCode provider |
 | `node src/sync.mjs --default` | also set `model` and `small_model` |
 | `node src/sync.mjs --base-url <url>` | point OpenCode at a proxy on another machine (kept on later syncs) |

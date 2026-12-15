@@ -1,7 +1,8 @@
 /**
  * Browser cookie extraction.
  *
- * Venice web auth is a long-lived Clerk `__client` cookie. Chromium based
+ * Venice web auth is a long-lived Clerk `__client` cookie, or Venice's own
+ * `__venice-auth.session-token` cookie after a wallet sign-in. Chromium based
  * browsers encrypt cookies with a key stored in the OS keychain, so we read the
  * key, decrypt the cookie, and stop there - nothing is written back to the
  * browser and no password is stored.
@@ -24,7 +25,7 @@ export const BROWSERS = {
   chromium: { mac: 'Chromium', linux: 'chromium', app: '/Applications/Chromium.app', keychain: 'Chromium Safe Storage', secret: ['application', 'chromium'], label: 'Chromium' },
 }
 
-const COOKIE_HOSTS = ['.clerk.venice.ai', 'clerk.venice.ai']
+const COOKIE_HOSTS = ['.clerk.venice.ai', 'clerk.venice.ai', '.venice.ai']
 
 const profiles = (name) => (name ? [name] : ['Default', 'Profile 1', 'Profile 2', 'Profile 3'])
 
@@ -109,23 +110,26 @@ function readFromBrowser(name, profile) {
   )
   const parsed = rows.trim() ? JSON.parse(rows) : []
   let client = null
+  let veniceAuth = null
   let undecryptable = false
   for (const row of parsed) {
-    if (row.name !== '__client') continue
+    if (row.name !== '__client' && row.name !== '__venice-auth.session-token') continue
     try {
-      client = decrypt(Buffer.from(row.hex, 'hex'), key)
+      const value = decrypt(Buffer.from(row.hex, 'hex'), key)
+      if (row.name === '__client') client = value
+      else veniceAuth = value
     } catch {
       undecryptable = true
     }
   }
   // The cookie is there but the key is wrong: saying "no cookie" sent people
   // looking for a sign-in problem instead of a keyring one.
-  if (!client && undecryptable) {
+  if (!client && !veniceAuth && undecryptable) {
     const store = process.platform === 'darwin' ? `the Keychain entry "${browser.keychain}"` : 'the keyring password (secret-tool)'
     throw new Error(`found the venice.ai cookie but could not decrypt it; check ${store}, or pass --cookie/--ua`)
   }
-  if (!client) return null
-  return { client, userAgent: browserUserAgent(browser), source: browser.label }
+  if (!client && !veniceAuth) return null
+  return { client, veniceAuth, userAgent: browserUserAgent(browser), source: browser.label }
 }
 
 /** Tries the requested browsers (or all of them) in order. */
@@ -162,4 +166,20 @@ export function clientFromString(input) {
     /* not JSON */
   }
   throw new Error('no __client cookie found in the given value (copy it from a clerk.venice.ai request)')
+}
+
+/** Parses a Cookie header or JSON export into a raw `__venice-auth.session-token` value (wallet sign-in). */
+export function veniceAuthFromString(input) {
+  const text = input.replace(/^cookie:\s*/i, '')
+  const match = /(?:^|;\s*)__venice-auth\.session-token=([^;]+)/.exec(text)
+  if (match) return match[1]
+  try {
+    const parsed = JSON.parse(text)
+    const list = Array.isArray(parsed) ? parsed : parsed?.cookies
+    const found = (list ?? []).find((cookie) => cookie?.name === '__venice-auth.session-token')
+    if (found?.value) return found.value
+  } catch {
+    /* not JSON */
+  }
+  throw new Error('no __venice-auth.session-token cookie found in the given value')
 }
