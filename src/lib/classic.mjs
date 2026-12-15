@@ -106,6 +106,17 @@ export function mergeRuns(prompt) {
 }
 
 /**
+ * The size of a classic-route request in the unit a model's `window` is
+ * measured in (characters / 4, docs/PROTOCOL.md §2d): the system prompt and
+ * every message, images left out.
+ */
+export function classicPromptTokens(body) {
+  let chars = String(body?.systemPrompt ?? '').length
+  for (const item of body?.prompt ?? []) chars += String(item?.content ?? '').length
+  return Math.ceil(chars / 4)
+}
+
+/**
  * Converts the agent-shaped request into the classic body.
  *
  * - `systemPrompt.instructions` becomes the `systemPrompt` string (the route

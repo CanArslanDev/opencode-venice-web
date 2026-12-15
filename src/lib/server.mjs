@@ -34,10 +34,11 @@ import {
   sseReader,
   toVeniceRequest,
   writtenAfterNativeCall,
+  NATIVE_CALL_REMINDER,
   NATIVE_LOOP_GAVE_UP,
 } from './emulate.mjs'
 import { MODELS, openCodeLimit, routeFor, servedAnother } from './models.mjs'
-import { CLASSIC_PATH, classicReader, hasRewrittenCaret, samplingOptions, toClassicRequest } from './classic.mjs'
+import { CLASSIC_PATH, classicPromptTokens, classicReader, hasRewrittenCaret, samplingOptions, toClassicRequest } from './classic.mjs'
 import { debugRaw, log, preview, warn } from './log.mjs'
 import { deepStripNulls, repairJsonControlChars } from './sanitize.mjs'
 import { AGENT_IMAGE_PATH, INFERENCE_PATH, SignInError, loadSession, resetSessionCache, upstreamChat } from './venice.mjs'
@@ -300,6 +301,39 @@ async function askJudge(body, message, signal) {
 }
 
 /**
+ * Whether the classic route gets one last try after every attempt of a tool
+ * turn hit Venice's agent-route tool loop (`serverLoop`). The classic route
+ * serves the same models and has no server-side tool loop, but it keeps only
+ * the end of a prompt longer than it reads and drops the start without a word
+ * (docs/PROTOCOL.md §2d), and a tool call written without the start of the
+ * conversation must not reach the client. So `request` (the fallback request
+ * itself) has to fit the model's measured `classicWindow`, and a model without
+ * one is never tried. `reason` says why a looped turn was not tried.
+ *
+ * @returns {{ tryClassic: boolean, reason?: string }}
+ */
+export function shouldTryClassicRoute(mapping, message, request) {
+  if (!mapping?.emulatedTools || mapping.route !== 'agent' || !message?.serverLoop) return { tryClassic: false }
+  const window = MODELS[request?.modelId]?.classicWindow
+  if (!window) return { tryClassic: false, reason: `the classic route's window for ${request?.modelId} is not measured` }
+  const tokens = classicPromptTokens(toClassicRequest(request))
+  if (tokens > window) {
+    return { tryClassic: false, reason: `the prompt (~${tokens} tokens) is longer than the ${window} the classic route reads` }
+  }
+  return { tryClassic: true }
+}
+
+/**
+ * True when the classic-route fallback's reply replaces the looped turn: its
+ * stream ended cleanly, `decision` (shouldRetry(), and the judge's verdict for
+ * a final answer after a tool result) asks for no retry, and it beats what
+ * the turn has (`preferAnswer()`).
+ */
+export function acceptsFallback(fallbackState, fallbackMessage, current, decision) {
+  return !!fallbackState?.terminal && !decision?.retry && preferAnswer(fallbackMessage, current)
+}
+
+/**
  * Yields OpenAI chunks for one request.
  *
  * Reliability: an empty reply, prose instead of the envelope, an envelope that
@@ -324,6 +358,8 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
 
   let state = yield* collectStream(upstreamBody, mapping, chunk, { stopServerLoop: mapping.emulatedTools })
   let message = null
+  // the route of the reply that is sent, which the classic-route fallback changes
+  let answeredRoute = mapping.route
 
   if (mapping.emulatedTools) {
     const available = [...mapping.toolNames]
@@ -412,6 +448,53 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
       }
     }
 
+    // Every agent-route attempt looped on Venice's own tool loop. Give the
+    // classic route one last try (same model, no server-side tool loop) before
+    // handing the turn back with the note, if the prompt fits what that route
+    // reads (shouldTryClassicRoute).
+    if (message.serverLoop) {
+      const fallbackRequest = retryRequest(mapping.request, NATIVE_CALL_REMINDER, { nativeLoop: true })
+      const fallback = shouldTryClassicRoute(mapping, message, fallbackRequest)
+      if (fallback.reason) log(`  ~ no classic-route fallback: ${fallback.reason}`)
+      if (fallback.tryClassic) {
+        log('  ~ every attempt hit the venice tool loop, trying the classic route...')
+        try {
+          const classicMapping = { ...mapping, route: 'classic' }
+          const fallbackResponse = await sendChat(fallbackRequest, classicMapping, signal)
+          if (!fallbackResponse.ok) {
+            await fallbackResponse.body?.cancel()
+            warn(`  ~ classic-route fallback: HTTP ${fallbackResponse.status}`)
+          } else {
+            const fallbackState = yield* collectStream(fallbackResponse.body, classicMapping, chunk, { stopServerLoop: true })
+            const fallbackMessage = read(fallbackState.text, fallbackState)
+            // Keep the reply only when the normal loop would accept it as it
+            // stands: nothing that loop would retry for its format, and a final
+            // answer after a tool result passed by the judge, which would
+            // otherwise send it back as a stop halfway. Prose or a broken
+            // envelope here is usually the model writing its native call as
+            // text, which the client cannot run.
+            let decision = shouldRetry({ message: fallbackMessage, lastRole: last?.role, available, required })
+            if (decision.judge && judgeEnabled) {
+              const verdict = await askJudge(body, fallbackMessage, signal)
+              if (verdict) log(`  ~ judge: ${verdict.verdict}${verdict.reason ? ` (${preview(verdict.reason, 100)})` : ''}`)
+              decision = judgeDecision(verdict?.verdict)
+            }
+            if (acceptsFallback(fallbackState, fallbackMessage, message, decision)) {
+              state = fallbackState
+              message = fallbackMessage
+              answeredRoute = 'classic'
+              log('  ~ classic-route fallback recovered the reply')
+            } else {
+              const why = !fallbackState.terminal ? 'the stream ended early' : decision.reason
+              log(`  ~ classic-route fallback did not recover the reply${why ? ` (${why})` : ''}, keeping the note`)
+            }
+          }
+        } catch (error) {
+          warn('  ~ classic-route fallback failed:', error.message)
+        }
+      }
+    }
+
     // every attempt looped: say so, without claiming the tools are broken
     if (message.serverLoop) message.content = NATIVE_LOOP_GAVE_UP
     // Never forward a blank assistant turn: it is invisible in the client.
@@ -420,7 +503,7 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
 
   if (!state.terminal) throw new Error('the Venice stream ended before response.completed')
   if (servedAnother(body.model, state.servedModel)) warn(`   ~ asked for ${body.model}, Venice answered with ${state.servedModel}`)
-  if (mapping.route === 'classic' && hasRewrittenCaret(state.text || state.answer)) {
+  if (answeredRoute === 'classic' && hasRewrittenCaret(state.text || state.answer)) {
     warn(`   ~ the classic route rewrote a caret pattern in the reply of ${body.model} ("^4[" comes back as "^1^["): a regex in it may be wrong`)
   }
   if (state.compacted) {
