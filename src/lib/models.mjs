@@ -24,10 +24,13 @@
  * without image input with Qwen 3.5 35B A3B instead, so a right answer is not
  * enough: the stream must also name the model that was asked for.
  * `route: 'agent'` marks the models Venice's agent route really runs
- * (`routeFor()`).
+ * (`routeFor()`). `classicWindow` is what the classic route reads of the same
+ * model's prompt, measured the same way; only the classic-route fallback of a
+ * looped agent turn uses it (`shouldTryClassicRoute()` in server.mjs), and an
+ * agent model without it gets no fallback.
  */
 export const MODELS = {
-  'deepseek-v4-1-flash-free': { name: 'DeepSeek V4.1 Flash Uncensored (web)', route: 'agent', context: 524288, window: 240000, output: 32768, reasoning: true, vision: true },
+  'deepseek-v4-1-flash-free': { name: 'DeepSeek V4.1 Flash Uncensored (web)', route: 'agent', context: 524288, window: 240000, classicWindow: 34000, output: 32768, reasoning: true, vision: true },
   'deepseek-v4-1-flash': { name: 'DeepSeek V4.1 Flash 1017 (web)', route: 'agent', context: 1000000, window: 600000, output: 131072, reasoning: true, vision: true },
   'z-ai-glm-5-3-flash': { name: 'GLM 5.3 Flash (web)', route: 'agent', context: 1048576, window: 400000, output: 131072, reasoning: true, vision: true },
   'qwen-3-8-27b': { name: 'Qwen 3.8 27B (web)', context: 262144, window: 130000, output: 65536, reasoning: true, vision: true },

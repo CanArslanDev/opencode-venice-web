@@ -163,6 +163,12 @@ route one last try (the same model, no server-side tool loop):
   ~ classic-route fallback recovered the reply
 ```
 
+It does so only while the prompt fits what the classic route reads of that model
+(`classicWindow` in `src/lib/models.mjs`): that route drops the start of a longer
+prompt without a word, and a tool call written without it must not reach OpenCode.
+A longer session logs `no classic-route fallback: the prompt (~… tokens) is longer
+than …`. A final answer from the fallback goes past the judge like any other.
+
 If that does not recover either, it answers with a note that the tools work and
 that "continue" tries again.
 
