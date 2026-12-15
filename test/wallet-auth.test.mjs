@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { clientFromString, veniceAuthFromString } from '../src/lib/cookies.mjs'
-import { captureRotatedCookies, isWalletSession, sessionCookie } from '../src/lib/venice.mjs'
+import { captureRotatedCookies, clerkHasNoSession, isWalletSession, sessionCookie } from '../src/lib/venice.mjs'
 
 const veniceModule = pathToFileURL(fileURLToPath(new URL('../src/lib/venice.mjs', import.meta.url))).href
 
@@ -29,6 +29,22 @@ test('only authType venice-auth counts as a wallet session', () => {
   assert.equal(isWalletSession({ authType: 'venice-auth' }), true)
   assert.equal(isWalletSession({ authType: 'clerk' }), false)
   assert.equal(isWalletSession({}), false)
+})
+
+test('clerkHasNoSession: only an answer about the session lets the wallet cookie stand in', () => {
+  // no active session, or the cookie turned down: what a wallet sign-in looks like
+  assert.equal(clerkHasNoSession({ noSession: true }), true)
+  assert.equal(clerkHasNoSession({ status: 401 }), true)
+  assert.equal(clerkHasNoSession({ status: 403 }), true)
+  // says nothing about the session, so it must never switch the account
+  assert.equal(clerkHasNoSession({ status: 403, challenged: true }), false)
+  assert.equal(clerkHasNoSession({ status: 429 }), false)
+  assert.equal(clerkHasNoSession({ status: 500 }), false)
+  assert.equal(clerkHasNoSession({ status: 503 }), false)
+  assert.equal(clerkHasNoSession(new TypeError('fetch failed')), false)
+  // Clerk found an active session, then the mint failed: an account problem
+  assert.equal(clerkHasNoSession(new Error('could not mint a session token (HTTP 401)')), false)
+  assert.equal(clerkHasNoSession(null), false)
 })
 
 // readSession resolves the session file from config at import time, so each

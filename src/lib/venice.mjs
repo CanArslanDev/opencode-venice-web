@@ -46,6 +46,23 @@ export class SignInError extends Error {
 /** Wallet sign-ins carry Venice's own session cookie instead of a Clerk session. */
 export const isWalletSession = (session) => session.authType === 'venice-auth'
 
+/**
+ * True when a failed Clerk check at login says the `__client` cookie carries no
+ * usable session, as after a wallet sign-in, so the wallet cookie may stand in.
+ * A network error, a rate limit, a server error or a Cloudflare challenge says
+ * nothing about the session, and neither does a token mint that failed after
+ * Clerk found an active session: none of those may switch the login to the
+ * wallet account.
+ *
+ * @param {{ noSession?: boolean, status?: number, challenged?: boolean }} failure
+ */
+export function clerkHasNoSession(failure) {
+  if (failure?.noSession) return true
+  const status = failure?.status
+  if (!status || failure.challenged) return false
+  return status >= 400 && status < 500 && status !== 429
+}
+
 export function sessionCookie(session) {
   const parts = []
   if (session.client) parts.push(`__client=${session.client}`)
@@ -339,13 +356,15 @@ export async function upstreamChat(body, route = INFERENCE_PATH, signal, files =
       body: payload,
       signal: timeout,
     })
-    if (response.status === 401 && attempt === 0) {
-      await response.body?.cancel()
-      continue
-    }
+    // a wallet session has no token to refresh: a 401 means the cookie itself
+    // was turned down, so asking again only repeats the answer
     if (isWalletSession(session) && response.status === 401) {
       await response.body?.cancel()
       throw new SignInError('wallet session expired or rejected; sign in to venice.ai again and run the login command')
+    }
+    if (response.status === 401 && attempt === 0) {
+      await response.body?.cancel()
+      continue
     }
     return response
   }

@@ -43,7 +43,7 @@ http.listen(port, host, async () => {
   }
   log(`account: ${session.email || session.uid || 'unknown'} (UA: ${session.userAgent.slice(0, 40)}…)`)
   mintToken()
-    .then(() => log('Clerk session token ready'))
+    .then((token) => log(token ? 'Clerk session token ready' : 'wallet session: requests carry the session cookie, no token to mint'))
     .catch((error) => warn('token mint failed:', error.message))
 })
 

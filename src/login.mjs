@@ -13,7 +13,8 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { clerkBase, clerkVersion, sessionFile } from './lib/config.mjs'
 import { findCookies, clientFromString, veniceAuthFromString } from './lib/cookies.mjs'
-import { fetchWalletIdentity } from './lib/venice.mjs'
+import { isCloudflareBlock } from './lib/curl.mjs'
+import { clerkHasNoSession, fetchWalletIdentity } from './lib/venice.mjs'
 import { log, warn } from './lib/log.mjs'
 
 const args = process.argv.slice(2)
@@ -36,15 +37,23 @@ const requestHeaders = (client, userAgent) => ({
   cookie: `__client=${client}`,
 })
 
+/** An error that keeps what Clerk answered, for `clerkHasNoSession()`. */
+const clerkFailure = (message, details) => Object.assign(new Error(message), details)
+
 /** Verifies the cookie against Clerk and returns the active session + user. */
 async function resolveAccount(client, userAgent) {
   const headers = requestHeaders(client, userAgent)
   const response = await fetch(`${clerkBase}/v1/client${clerkVersion}`, { headers, redirect: 'error' })
-  if (!response.ok) throw new Error(`Clerk rejected the session (HTTP ${response.status}); sign in to venice.ai again`)
+  if (!response.ok) {
+    throw clerkFailure(`Clerk rejected the session (HTTP ${response.status}); sign in to venice.ai again`, {
+      status: response.status,
+      challenged: isCloudflareBlock(response.status, response.headers),
+    })
+  }
   const data = await response.json()
   const sessions = (data.response?.sessions ?? data.client?.sessions ?? []).filter((item) => item.status === 'active')
   const session = sessions[0]
-  if (!session) throw new Error('no active Venice session found in those cookies')
+  if (!session) throw clerkFailure('no active Venice session found in those cookies', { noSession: true })
   const user = session.user ?? {}
   const email =
     user.email_addresses?.find((item) => item.id === user.primary_email_address_id)?.email_address ?? user.id ?? 'unknown'
@@ -112,15 +121,19 @@ async function main() {
     }
   }
 
-  if (!veniceAuth) {
+  // A wallet sign-in leaves the Clerk client signed out (and a stale __client
+  // next to a live wallet cookie fails the Clerk check outright), so a Clerk
+  // answer that the cookie has no session falls through to the wallet cookie.
+  // Anything else (Clerk unreachable, rate limited, failing, behind a
+  // Cloudflare challenge, or a mint that failed for an active session) says
+  // nothing about the session and surfaces as is: a passing Clerk hiccup must
+  // not swap an email account for a wallet one. When both fail, the original
+  // Clerk error is the more useful one and is what surfaces.
+  if (!veniceAuth || (clerkError && !clerkHasNoSession(clerkError))) {
     if (clerkError) throw clerkError
     throw new Error('no active Venice session found in those cookies')
   }
 
-  // A wallet sign-in leaves the Clerk client signed out (and a stale __client
-  // next to a live wallet cookie fails the Clerk check outright), so any
-  // Clerk-side failure falls through to the wallet cookie. When both fail,
-  // the original Clerk error is the more useful one and is what surfaces.
   try {
     const identity = await fetchWalletIdentity(veniceAuth, userAgent)
     const short = identity.uid.length > 12 ? `${identity.uid.slice(0, 6)}…${identity.uid.slice(-4)}` : identity.uid
