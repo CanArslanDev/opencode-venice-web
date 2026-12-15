@@ -34,6 +34,7 @@ import {
   sseReader,
   toVeniceRequest,
   writtenAfterNativeCall,
+  NATIVE_CALL_REMINDER,
   NATIVE_LOOP_GAVE_UP,
 } from './emulate.mjs'
 import { MODELS, openCodeLimit, routeFor, servedAnother } from './models.mjs'
@@ -300,6 +301,15 @@ async function askJudge(body, message, signal) {
 }
 
 /**
+ * True when every attempt of a tool turn hit Venice's agent-route tool loop
+ * (`serverLoop`) and a last try on the classic route is worthwhile. The classic
+ * route serves the same models and has no server-side tool loop.
+ */
+export function shouldTryClassicRoute(mapping, message) {
+  return !!mapping?.emulatedTools && mapping.route === 'agent' && !!message?.serverLoop
+}
+
+/**
  * Yields OpenAI chunks for one request.
  *
  * Reliability: an empty reply, prose instead of the envelope, an envelope that
@@ -409,6 +419,38 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
       } catch (error) {
         warn('  ~ retry failed:', error.message)
         break
+      }
+    }
+
+    // Every agent-route attempt looped on Venice's own tool loop. Give the
+    // classic route one last try (same model, no server-side tool loop) before
+    // handing the turn back with the note.
+    if (shouldTryClassicRoute(mapping, message)) {
+      log('  ~ every attempt hit the venice tool loop, trying the classic route...')
+      try {
+        const classicMapping = { ...mapping, route: 'classic' }
+        const fallbackRequest = retryRequest(mapping.request, NATIVE_CALL_REMINDER, { nativeLoop: true })
+        const fallbackResponse = await sendChat(fallbackRequest, classicMapping, signal)
+        if (!fallbackResponse.ok) {
+          await fallbackResponse.body?.cancel()
+          warn(`  ~ classic-route fallback: HTTP ${fallbackResponse.status}`)
+        } else {
+          const fallbackState = yield* collectStream(fallbackResponse.body, classicMapping, chunk, { stopServerLoop: true })
+          const fallbackMessage = read(fallbackState.text, fallbackState)
+          // Only keep a fallback reply the normal loop would also accept: plain
+          // prose or broken envelope here is usually the model writing its
+          // native call as text, which is not something the client can run.
+          const fallbackDecision = shouldRetry({ message: fallbackMessage, lastRole: last?.role, available, required })
+          if (!fallbackDecision.retry && preferAnswer(fallbackMessage, message)) {
+            state = fallbackState
+            message = fallbackMessage
+            log('  ~ classic-route fallback recovered the reply')
+          } else {
+            log('  ~ classic-route fallback did not improve the reply, keeping the note')
+          }
+        }
+      } catch (error) {
+        warn('  ~ classic-route fallback failed:', error.message)
       }
     }
 

@@ -155,8 +155,16 @@ before Venice answers it, and asks again with reasoning off:
 
 If a session still says its tools are down, the message is usually an old one in
 the history that the model keeps copying (sessions from before this fix). Start a
-new session. If every attempt of a turn loops, the proxy answers with a note that
-the tools work and that "continue" tries again.
+new session. If every agent-route attempt of a turn loops, the proxy gives the classic
+route one last try (the same model, no server-side tool loop):
+
+```
+  ~ every attempt hit the venice tool loop, trying the classic route...
+  ~ classic-route fallback recovered the reply
+```
+
+If that does not recover either, it answers with a note that the tools work and
+that "continue" tries again.
 
 `VENICE_WEB_DEBUG=1` writes every attempt, its step count and the native call names
 to `debug.log`.

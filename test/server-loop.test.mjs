@@ -1,16 +1,19 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { collectStream } from '../src/lib/server.mjs'
+import { collectStream, shouldTryClassicRoute } from '../src/lib/server.mjs'
 import {
   NATIVE_CALL_REMINDER,
   NATIVE_LOOP_GAVE_UP,
+  parseToolReply,
   preferAnswer,
   repeatAfterLoop,
   retryRequest,
   serverLoopMessage,
   shouldRetry,
+  toVeniceRequest,
   writtenAfterNativeCall,
 } from '../src/lib/emulate.mjs'
+import { toClassicRequest } from '../src/lib/classic.mjs'
 
 const sse = (events, { close = true } = {}) => {
   const text = events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('')
@@ -131,6 +134,47 @@ test('retryRequest: reasoning goes off after a native-call loop, and only then',
 test('NATIVE_LOOP_GAVE_UP does not tell the model its tools are broken', () => {
   assert.doesNotMatch(NATIVE_LOOP_GAVE_UP, /not found|down|broken|unavailable/i)
   assert.match(NATIVE_LOOP_GAVE_UP, /tools work/i)
+})
+
+test('shouldTryClassicRoute: only an agent-route tool turn that looped on every attempt', () => {
+  const agent = { emulatedTools: true, route: 'agent' }
+  assert.equal(shouldTryClassicRoute(agent, serverLoopMessage()), true)
+  // already on the classic route, or not a tool turn, or a usable reply arrived
+  assert.equal(shouldTryClassicRoute({ ...agent, route: 'classic' }, serverLoopMessage()), false)
+  assert.equal(shouldTryClassicRoute({ ...agent, emulatedTools: false }, serverLoopMessage()), false)
+  assert.equal(shouldTryClassicRoute(agent, { content: 'hi', tool_calls: null }), false)
+  assert.equal(shouldTryClassicRoute(agent, null), false)
+})
+
+test('classic-route fallback: native-call reminder survives conversion and a valid envelope is accepted', async () => {
+  const { request } = toVeniceRequest({
+    model: 'deepseek-v4-1-flash-free',
+    messages: [{ role: 'user', content: 'list files' }],
+    tools: [{ type: 'function', function: { name: 'shell', description: 'Run a command', parameters: { type: 'object', properties: { command: { type: 'string' } } } } }],
+    reasoning_effort: 'high',
+  })
+  const fallbackRequest = retryRequest(request, NATIVE_CALL_REMINDER, { nativeLoop: true })
+  const classicBody = toClassicRequest(fallbackRequest)
+  assert.equal(classicBody.modelId, 'deepseek-v4-1-flash-free')
+  assert.equal(classicBody.reasoning, false)
+  assert.match(classicBody.systemPrompt, /Available tools/)
+  assert.match(classicBody.prompt.at(-1).content, /built-in function calling/)
+
+  const reply = JSON.stringify({ content: '', status: 'continue', tool_calls: [{ name: 'shell', arguments: { command: 'ls' } }] })
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(`${JSON.stringify({ content: reply, kind: 'content' })}\n`))
+      controller.close()
+    },
+  })
+  const state = await drain(collectStream(body, { emulatedTools: true, route: 'classic' }, chunk, { stopServerLoop: true }))
+  assert.equal(state.serverLoop, false)
+  assert.equal(state.terminal, true)
+  const parsed = parseToolReply(state.text)
+  assert.equal(parsed.tool_calls[0].function.name, 'shell')
+  const decision = shouldRetry({ message: parsed, lastRole: 'user', available: ['shell'] })
+  assert.equal(decision.retry, false)
+  assert.equal(preferAnswer(parsed, serverLoopMessage()), true)
 })
 
 test('repeatAfterLoop: a judge retry cut off by a native call is sent again, twice at most', () => {
