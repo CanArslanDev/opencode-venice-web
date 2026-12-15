@@ -41,7 +41,7 @@ async function main() {
   if (hasSession) {
     try {
       const session = JSON.parse(readFileSync(sessionFile, 'utf8'))
-      check(!!session.client && !!session.userAgent, 'session contents', session.email ? `account ${session.email}` : '')
+      check(!!(session.client || session.veniceAuth) && !!session.userAgent, 'session contents', session.email ? `account ${session.email}` : session.veniceAuth ? 'wallet session' : '')
       const left = session.expires ? session.expires - Date.now() : null
       const human =
         left === null ? 'unknown' : left > 86_400_000 ? `${(left / 86_400_000).toFixed(1)}d` : left > 3_600_000 ? `${Math.round(left / 3_600_000)}h` : `${Math.max(0, Math.round(left / 60_000))}m`

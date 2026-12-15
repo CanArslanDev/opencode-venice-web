@@ -19,9 +19,10 @@ browser cookie jar                     your machine                Venice
 ```
 
 * **`__client`** is a Clerk JWT on the `.clerk.venice.ai` host. It is long lived (months) and is the *only* credential needed. The proxy stores it in `session.json` (mode `600`).
-* Clerk **rotates** `__client` while it is used. `veneziaFetch()` reads `set-cookie` from every response and rewrites the session file when it changes.
+* **Wallet sign-in is a different credential.** Connecting a wallet at venice.ai creates no Clerk session at all: `GET /v1/client` with the browser's `__client` answers 200 with `sessions: []`, `last_active_session_id: null`, and `__client_uat` is `0` (signed out), while venice.ai shows the user signed in. The session lives in Venice's own `.venice.ai` cookie, **`__venice-auth.session-token`** (opaque, not a JWT; the Auth.js session behind it answers `expires` roughly a year out, measured 2026-12-14). `login` falls back to it when Clerk has no active session, verifying it against `GET venice.ai/api/auth/session` (answers `{ user, expires, address, chainId }`). Inference then authenticates by cookie alone — no `Authorization` header — on both routes (measured 200s, agent and classic). Sending the opaque token as a Bearer instead gets `401 "Expired Clerk session"`: the backend reads any Bearer as a Clerk JWT. Attestation minting needs no credential (200 anonymous); the proxy already treats it as optional.
+* Clerk **rotates** `__client` while it is used. `veneziaFetch()` reads `set-cookie` from every response and rewrites the session file when it changes. The same capture covers `__venice-auth.session-token` when Venice rotates it.
 * The session JWT that actually authorises inference lives ~60 seconds. `mintToken()` caches it and refreshes it 15 s before expiry, single-flight so parallel requests share one mint.
-* **Only `__client` is sent back - never `cf_clearance`.** `cf_clearance` is bound to the browser's TLS/IP and expires; `__client` alone passes Cloudflare. `user-agent` must look like a real browser (picked from the browser that owns the cookie), otherwise Cloudflare replies `403` with `cf-mitigated: challenge`.
+* **Only the session cookie(s) are sent back - never `cf_clearance`.** `cf_clearance` is bound to the browser's TLS/IP and expires; the session cookie alone passes Cloudflare. `user-agent` must look like a real browser (picked from the browser that owns the cookie), otherwise Cloudflare replies `403` with `cf-mitigated: challenge`.
 * **The inference host is reached through the system `curl`, not Node's fetch** (`src/lib/curl.mjs`, since 2026-11-04). Cloudflare blocks Node's HTTP client on `/api/inference/*` with an "Attention Required!" `403 text/html` whatever the headers, cookies or TLS options. Measured:
 
   | client | result |
@@ -51,7 +52,7 @@ browser cookie jar                     your machine                Venice
 * A single block is often transient: the session is fine and the same request passes a moment later. `veneziaFetch()` therefore sends a blocked curl (or Clerk) request again, up to `VENICE_WEB_CF_RETRIES` times (default 2) with a growing pause (`VENICE_WEB_CF_RETRY_DELAY`, default 750 ms, then twice that). Node fetch on the inference host is blocked every time and is not retried.
 * If a request is still challenged after that, the proxy raises a `SignInError` which surfaces as **HTTP 401** with a "refresh the cookies" message.
 
-Session discovery (`GET /v1/client`) yields the active session id and account. It picks the session matching the stored `uid` when several exist.
+Session discovery (`GET /v1/client`) yields the active session id and account. It picks the session matching the stored `uid` when several exist. Wallet sessions have no Clerk client to discover; `fetchWalletIdentity()` reads the account (`address`) from `venice.ai/api/auth/session` instead — a direct call (fetch first, curl on a Cloudflare challenge), since that origin is outside `veneziaFetch`'s allowlist and login runs before a session file exists.
 
 ## 2. Inference request
 
@@ -63,7 +64,7 @@ x-venice-request-timestamp-ms: <now>
 x-venice-client-attestation: <minted token>
 content-type: application/json
 accept: text/event-stream
-user-agent / origin / referer / cookie(__client)
+user-agent / origin / referer / cookie(session)
 ```
 
 Body (responses-API flavoured, not chat-completions):
@@ -380,6 +381,7 @@ So the proxy sends one agent call per requested image, in parallel, with a seed 
 | --- | --- | --- |
 | `x-venice-middleface-version` | `0.1.1128` | config `middlefaceVersion` |
 | Clerk FAPI query | `?__clerk_api_version=2026-05-12&_clerk_js_version=6.39.0` | config `clerkVersion` |
-| `clerk-active-*` / `__client_uat` cookies | not used | - |
+| `clerk-active-*` cookies | not used | - |
+| `__client_uat` (`0` = signed out) | diagnostic only: distinguishes a wallet sign-in (no Clerk session) from a Clerk one | - |
 
 Both are overridable via environment variables, which is the first thing to try when Venice ships a web update and something starts failing with `400`s.

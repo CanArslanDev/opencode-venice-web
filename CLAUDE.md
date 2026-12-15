@@ -16,7 +16,7 @@ src/sync.mjs                  writes the OpenCode provider into opencode.json
 src/doctor.mjs                diagnostics
 src/lib/config.mjs            paths, endpoints, tunables (all env-overridable)
 src/lib/models.mjs            free web model catalogue, per-model chat route and measured prompt windows
-src/lib/venice.mjs            session file, Clerk JWT, attestation, upstream fetch
+src/lib/venice.mjs            session file, Clerk JWT (wallet cookie fallback), attestation, upstream fetch
 src/lib/curl.mjs              curl transport for the inference host (Cloudflare blocks Node's fetch there)
 src/lib/classic.mjs           classic chat route (every model the agent route does not run): request conversion, line-JSON stream reader (pure)
 src/lib/imagegen.mjs          image generation/editing: agent instructions, image event reader (pure)
@@ -60,8 +60,8 @@ VENICE_WEB_DUMP=/tmp/req.json node src/proxy.mjs
 ## Invariants
 
 1. **Zero runtime dependencies.** `node_modules` must stay empty; `package.json` has no `dependencies`. The system `curl` binary is the transport for the inference host; that is a system tool, not a package. No headless browser.
-2. **Only two hosts** may be contacted: `clerk.venice.ai` and `outerface.venice.ai` (`assertDestination`).
-3. **Only the `__client` cookie** is sent upstream, never `cf_clearance`.
+2. **Only two hosts** may be contacted through `veneziaFetch`: `clerk.venice.ai` and `outerface.venice.ai` (`assertDestination`). The one exception is `fetchWalletIdentity()`, which reads `venice.ai/api/auth/session` directly — login runs before a session file exists.
+3. **Only the session cookie(s)** (`__client`, or `__venice-auth.session-token` for wallet sign-in) are sent upstream, never `cf_clearance`.
 4. **English** everywhere in code, logs, docs, commit messages.
 5. **Node 22+**, ESM, no build step, no TypeScript.
 6. Session file stays mode `600`; never commit it.
@@ -81,7 +81,7 @@ VENICE_WEB_DUMP=/tmp/req.json node src/proxy.mjs
 * Broken envelopes are repaired by structure (`readLenient()`), never by guessing at the text; calls are checked against the tool's JSON schema (`inspectCalls()`) and sent back to the model when they cannot run. Add every new broken shape to `test/fixtures/real-replies.mjs`.
 * The model sometimes answers `{"content":"","tool_calls":[]}`. That becomes an assistant turn with **no parts**, `finish: stop`, no error: the client shows nothing and the session looks frozen. `isEmptyAnswer()` / `shouldRetry()` / `preferAnswer()` / `applyFallback()` in `src/lib/emulate.mjs` exist for exactly this; never forward empty content.
 * NUL bytes in the payload make Venice answer `400 String must not contain null bytes` (only when they land in `systemPrompt`, but that is enough to kill a session). `src/lib/sanitize.mjs` scrubs them; do not remove that step, and keep the body-repair before `JSON.parse` (JSON forbids raw control characters in strings).
-* Clerk rotates `__client` on use - always read `set-cookie` and persist.
+* Clerk rotates `__client` on use - always read `set-cookie` and persist. Wallet sign-in has no Clerk session at all (Clerk answers `sessions: []` with `__client_uat` `0`); its credential is `__venice-auth.session-token`, sent cookie-only with **no** `Authorization` header (any Bearer is read as a Clerk JWT and answered `401 "Expired Clerk session"`). Details and measurements: `docs/PROTOCOL.md` §1.
 * `/agents/ad-hoc` runs **Venice's own agent loop** inside one response. A native tool call (instead of the envelope) makes Venice answer "Tool not found" and re-run the model, up to 10 times, invisibly; the model then claims its tools are broken and stops without a result. The thinking mode is what triggers it (reasoning on: about half the requests from the 4th-5th tool batch; off: 0 of 59). `collectStream()` stops at the first `in_progress` that names a tool (every attempt, the last one too), retries with `NATIVE_CALL_REMINDER` and `reasoningMode: 'disabled'` (`retryRequest()`), discards any reply written after a hidden step that has no valid tool call (`writtenAfterNativeCall()`), and, when every attempt looped, gives the classic route one last try (`shouldTryClassicRoute()`: only while the prompt fits the model's measured `classicWindow`, since that route silently drops the start of a longer one) before ending the turn with `NATIVE_LOOP_GAVE_UP`. That text goes into the history, so it must never say the tools are broken. `docs/PROTOCOL.md` §4.7.
 * Images travel as **bytes in the request**, multipart (`request` + `media.<id>`), with an `input_image` part naming the id; nothing is uploaded and no id has to exist upstream. The image parts must sit in the **last** user message (`withImagesLast()`): earlier, the model calls Venice's `view_media` into the envelope and never sees the picture (0/5 vs 5/5). Only the latest user message's images are sent. `docs/PROTOCOL.md` §2b.
 * Image generation goes through Venice's own agent (`/agents/venice?paidImagesMode=block`), which rewrites prompts and picks models unless told exactly what to call (`generationInstruction()`). Several requests in one tool call come back identical, so `n` is `n` parallel calls. The agent only runs `z-image-turbo`, `chroma` and `wai-illu` of the free image models; it swaps the others silently, so a model goes into `IMAGE_MODELS` only after a run shows `requests[].model_id` matching. `docs/PROTOCOL.md` §5b.

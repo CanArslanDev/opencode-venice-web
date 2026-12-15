@@ -43,7 +43,11 @@ If the message says `(fetch)`, the request went through Node's own HTTP client, 
 
 `curl exited with code 26` ("error encountered when reading a file") on Linux means an old copy of the proxy that passed headers over `/dev/fd/3`; update it.
 
-Logging out of venice.ai in the browser invalidates `__client` - sign in again, then rerun the login command.
+Logging out of venice.ai in the browser invalidates the session cookie (`__client`, or `__venice-auth.session-token` for a wallet sign-in) - sign in again, then rerun the login command.
+
+## `no active Venice session found in those cookies` but the browser is signed in
+
+You signed in with a wallet. That creates no Clerk session — Clerk reports the browser signed out (`sessions: []`, `__client_uat` is `0`) — so the Clerk check finds nothing; the session lives in Venice's own `__venice-auth.session-token` cookie instead. Current builds fall back to it automatically and log `using the wallet session instead`. On an older build, sign in with email/Google for the cookie, or update.
 
 ## `no usable session yet` right after install
 
@@ -54,6 +58,8 @@ node src/login.mjs --browser brave
 # or, when your browser is not supported:
 # copy the `__client` value (or the whole Cookie header) from a clerk.venice.ai request
 node src/login.mjs --cookie "__client=…" --ua "Mozilla/5.0 (…) Chrome/… Safari/537.36"
+# wallet sign-in instead: copy `__venice-auth.session-token` from any venice.ai request
+node src/login.mjs --cookie "__venice-auth.session-token=…" --ua "Mozilla/5.0 (…) Chrome/… Safari/537.36"
 ```
 
 The `--ua` must look like the browser that owns the cookie; generic user agents can trigger Cloudflare.

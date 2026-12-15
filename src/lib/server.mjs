@@ -790,7 +790,7 @@ export function createServer() {
         const session = await loadSession().catch(() => null)
         return json(res, 200, {
           ok: !!session,
-          account: session?.email ?? null,
+          account: session?.email || (session?.veniceAuth ? 'wallet' : null),
           provider: providerID,
           models: Object.keys(MODELS).length,
         })
@@ -815,7 +815,7 @@ export function createServer() {
       if (req.method === 'POST' && url.pathname === '/reload') {
         resetSessionCache()
         const session = await loadSession({ force: true })
-        return json(res, 200, { ok: true, account: session.email ?? null })
+        return json(res, 200, { ok: true, account: session.email || (session.veniceAuth ? 'wallet' : null) })
       }
 
       openaiError(res, 404, `unknown endpoint: ${req.method} ${url.pathname}`, 'not_found')
