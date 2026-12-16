@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **DeepSeek V4.1 Flash (1214).** Venice's catalogue lists
+  `deepseek-v4-1-flash-1214` as a new free model (Pro accounts). It runs on the
+  classic route, which serves it under its own id, and reads about 2.38M
+  characters there (`window: 590000`); images, tool calls and reasoning work,
+  and it passed 7 of 8 OpenCode stress tasks. `docs/PROTOCOL.md` §2d also
+  records that Venice's agent-route `deepseek-v4-1-flash` now serves the 1214
+  build and loops on native tool calls in OpenCode sessions.
+
 - **Wallet sign-in works.** Signing in to venice.ai with a wallet creates no Clerk
   session (Clerk reports the browser signed out), so login used to fail with
   "no active Venice session found in those cookies". The wallet session lives in

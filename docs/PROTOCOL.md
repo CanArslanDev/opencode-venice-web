@@ -133,6 +133,12 @@ Checked through the proxy on 2026-12-11 (`deepseek-v4-1-flash-free`): plain answ
 
 The two other free models the agent route lists, `deepseek-v4-1-flash` and `z-ai-glm-5-3-flash`, were answered under their own id on both routes; they were added together with seven free models that are new in `GET /api/app/models`, each answered under its own id on the classic route.
 
+**DeepSeek V4.1 Flash (1214)** (2026-12-16, Pro account). `GET /api/app/models` lists a new free entry, `deepseek-v4-1-flash-1214` (`usesCredits: false`, `proOnly: true`, `largeContextChatEligible: true`), and no longer lists `deepseek-v4-1-flash`. `GET /api/v2/agents/configuration_options` still offers `deepseek-v4-1-flash`, free, but now names it "DeepSeek V4.1 Flash (1214)". Measured through the proxy, with the served id read from the stream:
+
+* The agent route answers `deepseek-v4-1-flash-1214` with `deepseek-v4-1-flash-uncensored`, HTTP 200 and no error; the classic route serves it under its own id. It therefore takes the classic route.
+* On the classic route it read a 2.4M-character marker prompt whole, named blue, green and yellow test images under its own id (3 of 3), made emulated tool calls (plain and streamed), streamed reasoning, and passed 7 of 8 OpenCode stress tasks (`log-analysis-de` failed on the usual `set -o pipefail` under `sh`). A free account gets `400 proOnlyModel`.
+* `deepseek-v4-1-flash` on the agent route is served under its own id, but in OpenCode sessions the model calls tools natively on nearly every first step (`venice tool loop stopped after 1 steps`, with `read`, `write`, `shell` and `edit`), and the retries did not recover it: 1 of 8 stress tasks, against 7 of 8 for `deepseek-v4-1-flash-free` on the same proxy and day. Its entry has no `classicWindow`, so the classic-route fallback does not apply. The entry is left as it is here; `deepseek-v4-1-flash-1214` is the working way to reach the 1214 build.
+
 The proxy therefore picks the route per model (`routeFor()` in `src/lib/models.mjs`): `deepseek-v4-1-flash-free`, `deepseek-v4-1-flash` and `z-ai-glm-5-3-flash` take the agent route, every other model the classic route. `VENICE_WEB_CHAT_ROUTE=agent|classic` forces one route for all. The log warns whenever the model in the stream differs from the one asked for, on either route.
 
 **How much each model reads on its route** (2026-12-12, Pro account, same 960k-character marker prompt, one request per model). The classic route keeps the end of the prompt and drops the rest without an error; `window` in the catalogue is the measured value in the proxy's tokens (characters / 4), rounded down, and it is what `sync` gives OpenCode as the context limit.
@@ -141,6 +147,7 @@ The proxy therefore picks the route per model (`routeFor()` in `src/lib/models.m
 | --- | --- | --- |
 | `deepseek-v4-1-flash-free` (agent route) | whole at 960k characters; at 1.28M, 1.6M and 2.4M Venice compacted the conversation into a summary | 240000 |
 | `deepseek-v4-1-flash` (agent route) | whole at 2.4M characters (296 of 300 markers listed, first and last among them) | 600000 |
+| `deepseek-v4-1-flash-1214` (classic route, 2026-12-16) | whole at 2.4M characters (300 of 300 markers); at 3.6M it kept the last 297 of 450, about 2.38M characters | 590000 |
 | `z-ai-glm-5-3-flash` (agent route) | whole at 1.6M characters; at 2.4M it listed only the first 147 of 300 markers | 400000 |
 | `zai-org-glm-5.2` | all 960k characters (longer prompts not tried) | 240000 |
 | `qwen-3-8-27b` | 536k characters | 130000 |
