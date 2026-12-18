@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **The proxy updates itself.** `venice-web-update` fetches the newest release
+  tag, refuses a checkout with local changes, checks that the fetched code is
+  this project and carries a higher version, then copies it over the install
+  directory and restarts the background service; `--check` only reports whether
+  an update exists. `venice-web-update --timer` (or `install.sh --auto-update`)
+  installs a systemd/launchd timer that does it every 24 hours, and
+  `VENICE_WEB_UPDATE=auto` lets a running proxy run the same check itself. The
+  session file is untouched, so no new login is needed.
+
 - **Wallet sign-in works.** Signing in to venice.ai with a wallet creates no Clerk
   session (Clerk reports the browser signed out), so login used to fail with
   "no active Venice session found in those cookies". The wallet session lives in

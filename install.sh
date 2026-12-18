@@ -11,6 +11,11 @@
 #                                       already scrubs NUL bytes itself)
 #   ./install.sh --uninstall     remove code, service and the provider entry
 #   ./install.sh --uninstall --purge   ... and delete the stored session
+#   ./install.sh --update        only fetch the newest release and restart the service
+#   ./install.sh --auto-update   ... and also check/install updates every 24h
+#
+#   Update check: `venice-web-update --check` (needs a release tag), or set
+#   VENICE_WEB_UPDATE=auto so the proxy itself checks every VENICE_WEB_UPDATE_HOURS.
 #
 #   curl -fsSL https://raw.githubusercontent.com/CanArslanDev/opencode-venice-web/main/install.sh | sh -s -- --default
 #
@@ -18,6 +23,7 @@
 #   VENICE_WEB_INSTALL_DIR  where the code is copied   (default ~/.local/share/opencode-venice-web)
 #   VENICE_WEB_CONFIG_DIR   where the session lives    (default ~/.config/opencode/venice-web)
 #   VENICE_WEB_PORT         proxy port                 (default 3456)
+#   VENICE_WEB_UPDATE_HOURS how often the timer checks (default 24)
 #   OPENCODE_CONFIG         opencode.json to patch     (default ~/.config/opencode/opencode.json)
 set -eu
 
@@ -37,6 +43,8 @@ DO_LOGIN=0
 DEFAULT=0
 UNINSTALL=0
 PURGE=0
+UPDATE_ONLY=0
+AUTO_UPDATE=0
 
 for arg in "$@"; do
   case "$arg" in
@@ -47,7 +55,9 @@ for arg in "$@"; do
     --with-nul-plugin) NUL_PLUGIN=1 ;;
     --uninstall) UNINSTALL=1 ;;
     --purge) PURGE=1 ;;
-    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --update) UPDATE_ONLY=1 ;;
+    --auto-update) AUTO_UPDATE=1 ;;
+    -h|--help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) printf 'unknown option: %s\n' "$arg" >&2; exit 2 ;;
   esac
 done
@@ -90,6 +100,14 @@ start_service() {
 if [ "$UNINSTALL" = "1" ]; then
   stop_service
   rm -f "$PLIST" "$UNIT"
+  # the update timer, if one was installed
+  if [ "$(uname -s)" = "Darwin" ]; then
+    launchctl bootout "gui/$(id -u)/$LABEL.update" 2>/dev/null || true
+    rm -f "$HOME/Library/LaunchAgents/$LABEL.update.plist"
+  elif have systemctl; then
+    systemctl --user disable --now "$LABEL.update.timer" 2>/dev/null || true
+    rm -f "$XDG_CONFIG/systemd/user/$LABEL.update.timer" "$XDG_CONFIG/systemd/user/$LABEL.update.service"
+  fi
   rm -f "$PLUGIN_DIR/venice-web-nul-sanitizer.ts"
   if [ "$SYNC" = "1" ] && [ -f "$INSTALL_DIR/src/sync.mjs" ]; then
     node "$INSTALL_DIR/src/sync.mjs" --remove --config "$CONFIG_FILE" || true
@@ -101,6 +119,14 @@ if [ "$UNINSTALL" = "1" ]; then
   else
     say "removed $INSTALL_DIR (session kept in $CONFIG_DIR)"
   fi
+  exit 0
+fi
+
+# ------------------------------------------------------------------- update only
+
+if [ "$UPDATE_ONLY" = "1" ]; then
+  [ -f "$INSTALL_DIR/src/update.mjs" ] || die "no install found in $INSTALL_DIR"
+  node "$INSTALL_DIR/src/update.mjs" --force
   exit 0
 fi
 
@@ -192,6 +218,12 @@ if [ "$DO_LOGIN" = "1" ] || [ ! -f "$CONFIG_DIR/session.json" ]; then
   node "$INSTALL_DIR/src/login.mjs" || die "sign-in failed: open venice.ai in your browser, then run node $INSTALL_DIR/src/login.mjs"
 fi
 
+if [ "$AUTO_UPDATE" = "1" ]; then
+  node "$INSTALL_DIR/src/update.mjs" --timer --every "${VENICE_WEB_UPDATE_HOURS:-24}"
+  say "automatic update check installed"
+fi
+
 say ""
 say "finished. verify with:  node $INSTALL_DIR/src/doctor.mjs"
+say "update later with:  $INSTALL_DIR/install.sh --update  (or venice-web-update)"
 say "then restart OpenCode and choose a model such as venice-web/deepseek-v4-1-flash-free"

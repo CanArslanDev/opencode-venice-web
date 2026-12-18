@@ -80,6 +80,16 @@ export const judgeModel = process.env.VENICE_WEB_JUDGE_MODEL ?? 'deepseek-v4-1-f
 export const judgeTimeoutMs = Number(process.env.VENICE_WEB_JUDGE_TIMEOUT ?? 45_000)
 
 /**
+ * Self-update. `VENICE_WEB_UPDATE=auto` lets the running proxy check for a new
+ * release this often and install it (`src/lib/update.mjs`); `off` (default)
+ * leaves it to the `venice-web-update` command or its timer.
+ * `VENICE_WEB_UPDATE_REPO` is the clone URL.
+ */
+export const updateAuto = process.env.VENICE_WEB_UPDATE ?? 'off'
+export const updateCheckHours = Math.max(1, Number(process.env.VENICE_WEB_UPDATE_HOURS ?? 24) || 24)
+export const updateRepo = process.env.VENICE_WEB_UPDATE_REPO ?? 'https://github.com/CanArslanDev/opencode-venice-web.git'
+
+/**
  * Forces one chat route for every text model: `agent` (`/agents/ad-hoc`) or
  * `classic` (`/api/inference/chat`, the web app's ordinary chat). Unset, each
  * model takes its own route (`routeFor()` in models.mjs): the agent route for

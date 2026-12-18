@@ -108,6 +108,10 @@ Only models the web catalogue marks as free (`usesCredits: false`) are exposed -
 | Aion | `aion-labs-aion-3-0`, `aion-labs-aion-3-0-mini` |
 | TEE / E2EE hosted | `e2ee-qwen3-8-27b`, `e2ee-qwen3-6-35b-a3b`, `e2ee-gemma-4-26b-a4b-uncensored-p`, `e2ee-qwen-2-5-7b-p`, `e2ee-qwen3-vl-30b-a3b-p` |
 
+### Updates
+
+The proxy is not distributed through npm, so it updates itself: `venice-web-update` clones the newest release tag, refuses a checkout with local changes, checks that the code really is this project and that the version is higher, then copies it over the install directory and restarts the service. `venice-web-update --timer` installs a systemd/launchd timer that runs the same thing every 24 hours (`--every <hours>`), and `install.sh --auto-update` does both at install time. The session file is never touched, so no new login is needed.
+
 `deepseek-v4-1-flash-free`, `deepseek-v4-1-flash` and `z-ai-glm-5-3-flash` run on Venice's agent route and read the longest prompts (240k, 600k and 400k tokens measured). Every other model runs on the classic chat route, the only one that really serves it, and most of them read only the last ~32k tokens of a conversation there (`zai-org-glm-5.2`: 240k or more, `qwen-3-8-27b`: 130k). The sync gives OpenCode those measured limits; `docs/PROTOCOL.md` §2d has the table.
 
 Twelve of them take images (the three agent-route models, the Qwen 3.x chat and VL models, both Gemma models, `venice-uncensored-1-2`, `e2ee-qwen3-8-27b` and `e2ee-qwen3-vl-30b-a3b-p`): each one read a test picture correctly under its own name, so the sync marks them with image input and OpenCode lets you attach pictures. For the others Venice would answer an image with a different model, so they are marked text-only. Rerun `venice-web-sync` after updating if OpenCode says a model does not support images.
@@ -155,6 +159,10 @@ curl -s 127.0.0.1:3456/v1/images/edits -F image=@photo.png -F 'prompt=make the s
 | `node src/sync.mjs --base-url <url>` | point OpenCode at a proxy on another machine (kept on later syncs) |
 | `node src/sync.mjs --remove` | remove the provider again |
 | `node src/doctor.mjs` | diagnose node/session/proxy/config |
+| `node src/update.mjs` | update to the newest release and restart the service |
+| `node src/update.mjs --check` | only report whether an update exists |
+| `node src/update.mjs --timer` | check and install updates automatically (every 24h; `--every <hours>`) |
+| `node src/update.mjs --timer-off` | remove the automatic update check |
 | `npm test` | unit tests for the parser and translator |
 | `node test/smoke.mjs` | end-to-end smoke test against a running proxy |
 
