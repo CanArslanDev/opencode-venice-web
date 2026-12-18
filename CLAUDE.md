@@ -22,7 +22,7 @@ src/lib/classic.mjs           classic chat route (every model the agent route do
 src/lib/imagegen.mjs          image generation/editing: agent instructions, image event reader (pure)
 src/lib/emulate.mjs           tool-call emulation: prompt, envelope parser, SSE reader, translation, retry heuristics
 src/lib/server.mjs            routing + live chunk translation (reasoning, keepalive) + retry logic
-src/lib/cookies.mjs           Chromium cookie decryption (macOS Keychain / Linux secret-tool)
+src/lib/cookies.mjs           browser cookie reading: Chromium decryption (macOS Keychain / Linux secret-tool), plain Firefox cookies
 src/lib/lenient-json.mjs      structural JSON reader for broken envelopes (pure)
 src/lib/sanitize.mjs          NUL byte scrubbing + lenient JSON control character repair
 src/lib/log.mjs               request log, warnings, debug.log writer
@@ -34,6 +34,7 @@ test/curl.test.mjs            curl transport: helpers, TLS flags, and real curl 
 test/imagegen.test.mjs        image generation/editing: validation, instructions, event reader
 test/classic.test.mjs         classic route: request conversion, stream reader, served-model and compaction detection
 test/sync.test.mjs            sync: which proxy address is written or kept (runs the script on a temp config)
+test/cookies.test.mjs         Firefox profile discovery and cookie reading on a temp HOME
 test/tokens.test.mjs          prompt token estimate: images by pixel size, never base64 as text
 test/images.test.mjs          image input: data URLs, which images are sent, placement, multipart encoding
 test/server-loop.test.mjs     Venice tool-loop detection in collectStream (fake SSE)

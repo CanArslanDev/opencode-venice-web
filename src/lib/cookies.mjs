@@ -5,15 +5,16 @@
  * `__venice-auth.session-token` cookie after a wallet sign-in. Chromium based
  * browsers encrypt cookies with a key stored in the OS keychain, so we read the
  * key, decrypt the cookie, and stop there - nothing is written back to the
- * browser and no password is stored.
+ * browser and no password is stored. Firefox stores cookies in a plain SQLite
+ * `cookies.sqlite` with no encryption, so its rows are read directly.
  *
- * Supported automatically: Brave, Chrome, Edge, Chromium on macOS (Keychain) and
- * Linux (secret-tool / gnome-keyring, falling back to the well-known "peanuts"
- * password used when no keyring is available). Anything else can be passed with
- * `--cookie` + `--ua`.
+ * Supported automatically: Brave, Chrome, Edge, Chromium, Firefox on macOS
+ * (Keychain) and Linux (secret-tool / gnome-keyring, falling back to the
+ * well-known "peanuts" password used when no keyring is available). Anything
+ * else can be passed with `--cookie` + `--ua`.
  */
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdtempSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, readdirSync } from 'node:fs'
 import { createDecipheriv, pbkdf2Sync } from 'node:crypto'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
@@ -23,13 +24,40 @@ export const BROWSERS = {
   chrome: { mac: 'Google/Chrome', linux: 'google-chrome', app: '/Applications/Google Chrome.app', keychain: 'Chrome Safe Storage', secret: ['application', 'chrome'], label: 'Chrome' },
   edge: { mac: 'Microsoft Edge', linux: 'microsoft-edge', app: '/Applications/Microsoft Edge.app', keychain: 'Microsoft Edge Safe Storage', secret: ['application', 'chrome'], label: 'Edge' },
   chromium: { mac: 'Chromium', linux: 'chromium', app: '/Applications/Chromium.app', keychain: 'Chromium Safe Storage', secret: ['application', 'chromium'], label: 'Chromium' },
+  firefox: { kind: 'firefox', mac: 'Firefox', linux: 'mozilla/firefox', app: '/Applications/Firefox.app', label: 'Firefox' },
 }
 
 const COOKIE_HOSTS = ['.clerk.venice.ai', 'clerk.venice.ai', '.venice.ai']
 
 const profiles = (name) => (name ? [name] : ['Default', 'Profile 1', 'Profile 2', 'Profile 3'])
 
+/** Firefox stores cookies unencrypted, one `cookies.sqlite` per profile directory. */
+function firefoxProfiles(profile) {
+  const home = homedir()
+  const dirs = []
+  const add = (root, only) => {
+    try {
+      for (const entry of readdirSync(root, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue
+        if (profile ? entry.name !== profile : only && !only(entry.name)) continue
+        dirs.push(path.join(root, entry.name))
+      }
+    } catch {
+      /* no Firefox profiles here */
+    }
+  }
+  if (process.platform === 'darwin') {
+    add(path.join(home, 'Library', 'Application Support', 'Firefox', 'Profiles'))
+  } else {
+    add(path.join(home, '.mozilla', 'firefox'), (name) => name.endsWith('.default') || name.endsWith('.default-release'))
+    // Flatpak keeps its own profile store; snap and native share ~/.mozilla.
+    add(path.join(home, '.var', 'app', 'org.mozilla.firefox', '.mozilla', 'firefox'), (name) => name.endsWith('.default') || name.endsWith('.default-release'))
+  }
+  return dirs.map((dir) => path.join(dir, 'cookies.sqlite'))
+}
+
 function candidatePaths(browser, profile) {
+  if (browser.kind === 'firefox') return firefoxProfiles(profile)
   const home = homedir()
   if (process.platform === 'darwin') {
     const root = path.join(home, 'Library', 'Application Support', browser.mac)
@@ -83,6 +111,12 @@ function decrypt(value, key) {
 }
 
 function browserUserAgent(browser) {
+  if (browser.kind === 'firefox') {
+    const version = firefoxVersion(browser) ?? '128'
+    return process.platform === 'darwin'
+      ? `Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:${version}.0) Gecko/20100101 Firefox/${version}.0`
+      : `Mozilla/5.0 (X11; Linux x86_64; rv:${version}.0) Gecko/20100101 Firefox/${version}.0`
+  }
   if (process.platform === 'darwin') {
     const plist = path.join(browser.app, 'Contents', 'Info.plist')
     if (existsSync(plist)) {
@@ -94,33 +128,62 @@ function browserUserAgent(browser) {
   return 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 }
 
+/** Reads the installed Firefox major version so the UA matches the cookie owner. */
+function firefoxVersion(browser) {
+  try {
+    if (process.platform === 'darwin') {
+      const plist = path.join(browser.app, 'Contents', 'Info.plist')
+      if (!existsSync(plist)) return null
+      return execFileSync('plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', plist], { encoding: 'utf8' }).trim().split('.')[0] || null
+    }
+    const out = execFileSync('firefox', ['--version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+    return /Firefox\/(\d+)/.exec(out)?.[1] ?? null
+  } catch {
+    return null
+  }
+}
+
+/** Copies a live cookie DB out of the way and returns its rows. */
+function readRows(db, isFirefox) {
+  const copy = path.join(mkdtempSync(path.join(tmpdir(), 'venice-cookie-')), 'Cookies')
+  copyFileSync(db, copy)
+  // Firefox keeps WAL journaling; a hot copy needs its sidecars to see recent writes.
+  if (isFirefox) {
+    for (const ext of ['-wal', '-shm']) if (existsSync(`${db}${ext}`)) copyFileSync(`${db}${ext}`, `${copy}${ext}`)
+  }
+  const sql = isFirefox
+    ? `select host,name,value from moz_cookies where host in (${COOKIE_HOSTS.map((h) => `'${h}'`).join(',')})`
+    : `select host_key,name,hex(encrypted_value) as hex from cookies where host_key in (${COOKIE_HOSTS.map((h) => `'${h}'`).join(',')})`
+  const rows = execFileSync('sqlite3', [copy, '-json', sql], { encoding: 'utf8' })
+  return rows.trim() ? JSON.parse(rows) : []
+}
+
 function readFromBrowser(name, profile) {
   const browser = BROWSERS[name]
+  const isFirefox = browser.kind === 'firefox'
   const db = candidatePaths(browser, profile).find(existsSync)
   if (!db) return null
 
-  const key = pbkdf2Sync(passwordFor(browser), 'saltysalt', process.platform === 'darwin' ? 1003 : 1, 16, 'sha1')
-  const copy = path.join(mkdtempSync(path.join(tmpdir(), 'venice-cookie-')), 'Cookies')
-  copyFileSync(db, copy)
-
-  const rows = execFileSync(
-    'sqlite3',
-    [copy, '-json', `select host_key,name,hex(encrypted_value) as hex from cookies where host_key in (${COOKIE_HOSTS.map((h) => `'${h}'`).join(',')})`],
-    { encoding: 'utf8' },
-  )
-  const parsed = rows.trim() ? JSON.parse(rows) : []
+  const key = isFirefox ? null : pbkdf2Sync(passwordFor(browser), 'saltysalt', process.platform === 'darwin' ? 1003 : 1, 16, 'sha1')
+  const parsed = readRows(db, isFirefox)
   let client = null
   let veniceAuth = null
   let undecryptable = false
   for (const row of parsed) {
     if (row.name !== '__client' && row.name !== '__venice-auth.session-token') continue
-    try {
-      const value = decrypt(Buffer.from(row.hex, 'hex'), key)
-      if (row.name === '__client') client = value
-      else veniceAuth = value
-    } catch {
-      undecryptable = true
+    let value
+    if (isFirefox) {
+      value = row.value
+    } else {
+      try {
+        value = decrypt(Buffer.from(row.hex, 'hex'), key)
+      } catch {
+        undecryptable = true
+        continue
+      }
     }
+    if (row.name === '__client') client = value
+    else veniceAuth = value
   }
   // The cookie is there but the key is wrong: saying "no cookie" sent people
   // looking for a sign-in problem instead of a keyring one.
@@ -134,7 +197,7 @@ function readFromBrowser(name, profile) {
 
 /** Tries the requested browsers (or all of them) in order. */
 export function findCookies({ browser, profile } = {}) {
-  const order = browser ? [browser] : ['brave', 'chrome', 'edge', 'chromium']
+  const order = browser ? [browser] : ['brave', 'chrome', 'edge', 'chromium', 'firefox']
   const notes = []
   for (const name of order) {
     if (!BROWSERS[name]) throw new Error(`unknown browser: ${name} (expected ${Object.keys(BROWSERS).join(', ')})`)
