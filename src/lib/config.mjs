@@ -79,14 +79,7 @@ export const judgeEnabled = process.env.VENICE_WEB_JUDGE !== '0'
 export const judgeModel = process.env.VENICE_WEB_JUDGE_MODEL ?? 'deepseek-v4-1-flash-free'
 export const judgeTimeoutMs = Number(process.env.VENICE_WEB_JUDGE_TIMEOUT ?? 45_000)
 
-/**
- * Self-update. `VENICE_WEB_UPDATE=auto` lets the running proxy check for a new
- * release this often and install it (`src/lib/update.mjs`); `off` (default)
- * leaves it to the `venice-web-update` command or its timer.
- * `VENICE_WEB_UPDATE_REPO` is the clone URL.
- */
-export const updateAuto = process.env.VENICE_WEB_UPDATE ?? 'off'
-export const updateCheckHours = Math.max(1, Number(process.env.VENICE_WEB_UPDATE_HOURS ?? 24) || 24)
+/** Where `src/update.mjs` looks for releases (`v<version>` tags). */
 export const updateRepo = process.env.VENICE_WEB_UPDATE_REPO ?? 'https://github.com/CanArslanDev/opencode-venice-web.git'
 
 /**

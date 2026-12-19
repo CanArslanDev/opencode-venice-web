@@ -14,7 +14,6 @@ import { host, port, requestTimeoutMs, sessionFile } from './lib/config.mjs'
 import { log, warn } from './lib/log.mjs'
 import { loadSession, mintToken } from './lib/venice.mjs'
 import { modelIds } from './lib/models.mjs'
-import { autoUpdate } from './lib/update.mjs'
 
 const loginCmd = fileURLToPath(new URL('./login.mjs', import.meta.url))
 
@@ -46,8 +45,6 @@ http.listen(port, host, async () => {
   mintToken()
     .then((token) => log(token ? 'Clerk session token ready' : 'wallet session: requests carry the session cookie, no token to mint'))
     .catch((error) => warn('token mint failed:', error.message))
-  // after the proxy answers, so an update restart does not delay the first request
-  setTimeout(() => autoUpdate(), 5_000).unref()
 })
 
 http.keepAliveTimeout = 65_000
