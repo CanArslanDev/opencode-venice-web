@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - 2026-12-19
 
 - **Updates install themselves.** The background service lists the release
   tags once a day and installs a newer release in a separate process, then
