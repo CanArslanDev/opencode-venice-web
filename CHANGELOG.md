@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **A model Venice starts to bill is never sent.** The proxy reads Venice's
+  live catalogue with your session when it starts and every 6 hours. A model
+  that now uses credits or is no longer listed is refused with
+  `400 model_not_available` and a clear message instead of being sent, so a
+  change on Venice's side cannot spend credits before a new release; an
+  agent-route model that leaves the agent route's list moves to the classic
+  route. `/v1/models` and `/health` show the result, `venice-web-sync` leaves
+  the refused models out of OpenCode's list (`--no-catalogue` writes the
+  built-in list), and `venice-web-doctor` shows what changed and which new free
+  models are not measured yet. Without a readable catalogue the built-in list
+  applies; a read that misses most built-in models is ignored as a format
+  change.
+- **`z-ai-glm-5-3-flash` and `deepseek-v4-1-flash` are gone.** Venice's
+  catalogue marks GLM 5.3 Flash `usesCredits: true` and no longer lists
+  DeepSeek V4.1 Flash (2026-12-19); the agent route now runs only
+  `deepseek-v4-1-flash-free` of the free models. Run `venice-web-sync`.
 - **`src/update.mjs` installs the newest release.** `node src/update.mjs` in the
   install directory (or `./install.sh --update`) finds the highest `v<version>`
   release tag, clones it, checks that it is this project at that version and

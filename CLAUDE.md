@@ -16,6 +16,7 @@ src/sync.mjs                  writes the OpenCode provider into opencode.json
 src/doctor.mjs                diagnostics
 src/lib/config.mjs            paths, endpoints, tunables (all env-overridable)
 src/lib/models.mjs            free web model catalogue, per-model chat route and measured prompt windows
+src/lib/catalogue.mjs         Venice's live catalogue: refuses models that became paid or left, moves agent models it dropped
 src/lib/venice.mjs            session file, Clerk JWT (wallet cookie fallback), attestation, upstream fetch
 src/lib/curl.mjs              curl transport for the inference host (Cloudflare blocks Node's fetch there)
 src/lib/classic.mjs           classic chat route (every model the agent route does not run): request conversion, line-JSON stream reader (pure)
@@ -36,6 +37,7 @@ test/curl.test.mjs            curl transport: helpers, TLS flags, and real curl 
 test/imagegen.test.mjs        image generation/editing: validation, instructions, event reader
 test/classic.test.mjs         classic route: request conversion, stream reader, served-model and compaction detection
 test/sync.test.mjs            sync: which proxy address is written or kept (runs the script on a temp config)
+test/catalogue.test.mjs       live catalogue: parsing, refusals, route moves, /v1/models, sync against a fake proxy
 test/cookies.test.mjs         Firefox profile discovery and cookie reading on a temp HOME
 test/update.test.mjs          update: release tag choice, candidate checks, git checkouts refused, install into a temp dir
 test/tokens.test.mjs          prompt token estimate: images by pixel size, never base64 as text
@@ -95,7 +97,7 @@ VENICE_WEB_DUMP=/tmp/req.json node src/proxy.mjs
 
 ## Changing the model catalogue
 
-`src/lib/models.mjs` is curated to `usesCredits: false` web models only (`GET /api/app/models`). The agent route runs only the models in `GET /api/v2/agents/configuration_options` and answers every other id with DeepSeek, so a model gets `route: 'agent'` only when the stream's `model_id` matches; everything else goes to the classic route and needs a measured `window` (marker prompt, `docs/PROTOCOL.md` §2d), because that route drops the start of a long prompt silently. `vision: true` needs the image answered under the model's own id: for a text-only model the classic route answers with `qwen3-5-35b-a3b` instead. After editing, rerun `node src/sync.mjs` so the OpenCode config picks up the new list.
+`src/lib/models.mjs` is curated to `usesCredits: false` web models only (`GET /api/app/models`). The agent route runs only the models in `GET /api/v2/agents/configuration_options` and answers every other id with DeepSeek, so a model gets `route: 'agent'` only when the stream's `model_id` matches; everything else goes to the classic route and needs a measured `window` (marker prompt, `docs/PROTOCOL.md` §2d), because that route drops the start of a long prompt silently. `vision: true` needs the image answered under the model's own id: for a text-only model the classic route answers with `qwen3-5-35b-a3b` instead. After editing, rerun `node src/sync.mjs` so the OpenCode config picks up the new list. The live catalogue (`src/lib/catalogue.mjs`) only removes at runtime: a model that became paid or left is refused, an agent model it dropped goes to the classic route; it never adds a model, so a new free model still needs measuring and an entry here (`unmeasured` in `/health` and `doctor` names candidates).
 
 ## Version pins
 

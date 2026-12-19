@@ -17,7 +17,8 @@ function runSync(config, ...args) {
     const env = { ...process.env }
     delete env.VENICE_WEB_PORT
     delete env.VENICE_WEB_PROVIDER_ID
-    const run = spawnSync(process.execPath, [syncScript, '--config', file, ...args], { encoding: 'utf8', env })
+    // --no-catalogue: these tests are about the address, and must not ask a proxy on it
+    const run = spawnSync(process.execPath, [syncScript, '--config', file, '--no-catalogue', ...args], { encoding: 'utf8', env })
     assert.equal(run.status, 0, run.stderr)
     return JSON.parse(readFileSync(file, 'utf8'))
   } finally {

@@ -8,12 +8,14 @@
  *   node src/sync.mjs --remove        # remove provider (and default if ours)
  *   node src/sync.mjs --config <path> # target another config file
  *   node src/sync.mjs --base-url <url> # proxy on another machine (kept on later syncs)
+ *   node src/sync.mjs --no-catalogue  # write the built-in model list without asking the proxy
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { port, providerID } from './lib/config.mjs'
 import { DEFAULT_MODEL, DEFAULT_SMALL_MODEL, MODELS, openCodeLimit } from './lib/models.mjs'
+import { withSummary } from './lib/catalogue.mjs'
 import { log, warn } from './lib/log.mjs'
 
 const args = process.argv.slice(2)
@@ -45,7 +47,23 @@ function providerBaseURL(current, wanted) {
   return `http://127.0.0.1:${port}/v1`
 }
 
+/**
+ * What the proxy at `baseURL` took away from the built-in list after reading
+ * Venice's live catalogue (`/health`, src/lib/catalogue.mjs), or null when it
+ * does not answer or has not read the catalogue.
+ */
+async function catalogueOf(baseURL) {
+  try {
+    const response = await fetch(new URL('/health', baseURL), { signal: AbortSignal.timeout(3000) })
+    const summary = response.ok ? (await response.json())?.catalogue : null
+    return summary?.checked ? summary : null
+  } catch {
+    return null
+  }
+}
+
 const config = existsSync(configPath) ? JSON.parse(readFileSync(configPath, 'utf8')) : {}
+let written = Object.keys(MODELS).length
 
 if (args.includes('--remove')) {
   delete config.provider?.[providerID]
@@ -55,12 +73,23 @@ if (args.includes('--remove')) {
   config.$schema ??= 'https://opencode.ai/config.json'
   config.provider ??= {}
   const baseURL = providerBaseURL(config.provider[providerID]?.options?.baseURL, flag('base-url'))
+  const summary = args.includes('--no-catalogue') ? null : await catalogueOf(baseURL)
+  const models = Object.entries(MODELS)
+    .map(([id, model]) => [id, withSummary(id, model, summary)])
+    .filter(([, model]) => model)
+  written = models.length
+  if (summary) {
+    if (summary.refused.length) log(`left out, no longer free on Venice: ${summary.refused.join(', ')}`)
+    if (summary.classic.length) log(`on the classic route now: ${summary.classic.join(', ')}`)
+  } else if (!args.includes('--no-catalogue')) {
+    log('the proxy has not read Venice\'s catalogue (not running yet?): writing the built-in model list')
+  }
   config.provider[providerID] = {
     name: 'Venice Web (unlimited)',
     npm: '@ai-sdk/openai-compatible',
     options: { baseURL, apiKey: providerID },
     models: Object.fromEntries(
-      Object.entries(MODELS).map(([id, model]) => [
+      models.map(([id, model]) => [
         id,
         {
           name: model.name,
@@ -85,7 +114,6 @@ const tmp = `${configPath}.tmp`
 writeFileSync(tmp, `${JSON.stringify(config, null, 2)}\n`)
 renameSync(tmp, configPath)
 
-const count = Object.keys(MODELS).length
-log(`updated ${configPath} - provider "${providerID}" with ${count} models`)
+log(`updated ${configPath} - provider "${providerID}" with ${written} models`)
 if (args.includes('--default')) log(`default model: ${providerID}/${DEFAULT_MODEL}`)
 if (args.includes('--remove')) warn(`provider "${providerID}" removed`)

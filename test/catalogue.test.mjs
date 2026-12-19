@@ -1,0 +1,181 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createServer as createHttpServer } from 'node:http'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  CLASSIC_FALLBACK_WINDOW,
+  catalogueSummary,
+  formatChanged,
+  liveModel,
+  modelState,
+  readCatalogue,
+  refusal,
+  routeOf,
+  setLiveCatalogue,
+  unmeasured,
+  withSummary,
+} from '../src/lib/catalogue.mjs'
+import { DEFAULT_MODEL, MODELS } from '../src/lib/models.mjs'
+import { createServer } from '../src/lib/server.mjs'
+
+/** A catalogue answer shaped like `GET /api/app/models` (sections of model entries). */
+function appModels({ free = [], paid = [], inactive = [] } = {}) {
+  const entry = (id, usesCredits, active = true) => ({ id, usesCredits, active, type: 'text', constraints: { temperature: { default: 0.7 } } })
+  return {
+    text: [...free.map((id) => entry(id, false)), ...paid.map((id) => entry(id, true))],
+    other: { models: inactive.map((id) => entry(id, false, false)) },
+  }
+}
+
+/** Every built-in model free, with these exceptions; the agent list holds `agent`. */
+function catalogueWith({ paid = [], gone = [], agent = ['default', 'deepseek-v4-1-flash-uncensored'] } = {}) {
+  const listed = Object.keys(MODELS).map((id) => (id === DEFAULT_MODEL ? 'deepseek-v4-1-flash-uncensored' : id))
+  const free = listed.filter((id) => !paid.includes(id) && !gone.includes(id))
+  return readCatalogue(appModels({ free, paid }), agent ? { agentModelOptions: agent.map((id) => ({ id, usesCredits: false })) } : null)
+}
+
+test('readCatalogue sorts free, paid and inactive models, in any section', () => {
+  const catalogue = readCatalogue(appModels({ free: ['a', 'b'], paid: ['c'], inactive: ['d'] }), { agentModelOptions: [{ id: 'default' }, { id: 'a' }] })
+  assert.deepEqual([...catalogue.free], ['a', 'b'])
+  assert.deepEqual([...catalogue.paid], ['c'])
+  assert.deepEqual([...catalogue.agent], ['default', 'a'])
+  // inactive counts as not listed
+  assert.equal(modelState('d', catalogue), 'gone')
+  // no agent list read: unknown, not empty
+  assert.equal(readCatalogue(appModels({ free: ['a'] })).agent, null)
+  assert.throws(() => readCatalogue({ text: [] }), /no models/)
+})
+
+test('free text models the table lacks are reported, not offered', () => {
+  const listed = Object.keys(MODELS).map((id) => (id === DEFAULT_MODEL ? 'deepseek-v4-1-flash-uncensored' : id))
+  const catalogue = readCatalogue(appModels({ free: [...listed, 'brand-new-model'], paid: ['paid-new-model'] }))
+  assert.deepEqual(unmeasured(catalogue), ['brand-new-model'])
+  assert.equal(liveModel('brand-new-model', catalogue), null)
+})
+
+test('a model listed both free and paid counts as paid', () => {
+  const catalogue = readCatalogue({ one: [{ id: 'x', usesCredits: false }], two: [{ id: 'x', usesCredits: true }] })
+  assert.equal(modelState('x', catalogue), 'paid')
+})
+
+test('modelState follows the id Venice lists a renamed model under', () => {
+  const catalogue = catalogueWith({ paid: ['qwen3-6-27b'], gone: ['qwen3-5-35b-a3b'] })
+  assert.equal(modelState(DEFAULT_MODEL, catalogue), 'free')
+  assert.equal(modelState('qwen3-6-27b', catalogue), 'paid')
+  assert.equal(modelState('qwen3-5-35b-a3b', catalogue), 'gone')
+  assert.equal(modelState('qwen3-6-27b', null), 'unknown')
+})
+
+test('the live catalogue only takes routes away from the agent route', () => {
+  const stays = catalogueWith()
+  assert.equal(routeOf(DEFAULT_MODEL, stays), 'agent')
+  const left = catalogueWith({ agent: ['default'] })
+  assert.equal(routeOf(DEFAULT_MODEL, left), 'classic')
+  // a classic model listed by the agent route is not moved there: its window there is not measured
+  assert.equal(routeOf('qwen3-6-27b', catalogueWith({ agent: ['default', 'qwen3-6-27b'] })), 'classic')
+  // no agent list, or an override: as built in / as forced
+  assert.equal(routeOf(DEFAULT_MODEL, catalogueWith({ agent: null })), 'agent')
+  assert.equal(routeOf(DEFAULT_MODEL, left, 'agent'), 'agent')
+  assert.equal(routeOf('qwen3-6-27b', stays, 'agent'), 'agent')
+})
+
+test('liveModel drops refused models and gives a moved model the classic window', () => {
+  const catalogue = catalogueWith({ paid: ['qwen3-6-27b'], agent: ['default'] })
+  assert.equal(liveModel('qwen3-6-27b', catalogue), null)
+  assert.equal(liveModel('not-a-model', catalogue), null)
+  const moved = liveModel(DEFAULT_MODEL, catalogue)
+  assert.equal(moved.route, 'classic')
+  assert.equal(moved.window, MODELS[DEFAULT_MODEL].classicWindow)
+  assert.equal(liveModel('zai-org-glm-5.2', catalogue).window, MODELS['zai-org-glm-5.2'].window)
+  // with no catalogue the static table applies unchanged
+  assert.deepEqual(liveModel('qwen3-6-27b', null), { ...MODELS['qwen3-6-27b'], route: 'classic' })
+})
+
+test('withSummary applies what a running proxy reported, and nothing without a report', () => {
+  const summary = { checked: 'x', refused: ['qwen3-6-27b'], classic: [DEFAULT_MODEL] }
+  assert.equal(withSummary('qwen3-6-27b', MODELS['qwen3-6-27b'], summary), null)
+  assert.equal(withSummary(DEFAULT_MODEL, MODELS[DEFAULT_MODEL], summary).window, MODELS[DEFAULT_MODEL].classicWindow)
+  const unmeasured = { ...MODELS[DEFAULT_MODEL], classicWindow: undefined }
+  assert.equal(withSummary(DEFAULT_MODEL, unmeasured, summary).window, CLASSIC_FALLBACK_WINDOW)
+  assert.equal(withSummary('qwen3-6-27b', MODELS['qwen3-6-27b'], null), MODELS['qwen3-6-27b'])
+})
+
+test('refusal explains a paid and a dropped model, and allows the rest', () => {
+  const catalogue = catalogueWith({ paid: ['qwen3-6-27b'], gone: ['qwen3-5-35b-a3b'] })
+  assert.match(refusal('qwen3-6-27b', catalogue), /uses credits on Venice now/)
+  assert.match(refusal('qwen3-5-35b-a3b', catalogue), /not in Venice's model catalogue/)
+  assert.equal(refusal(DEFAULT_MODEL, catalogue), null)
+  assert.equal(refusal('qwen3-6-27b', null), null)
+})
+
+test('a catalogue missing most built-in models is not trusted', () => {
+  assert.equal(formatChanged(catalogueWith({ gone: ['qwen3-6-27b'] })), null)
+  const half = Object.keys(MODELS).slice(0, Math.ceil(Object.keys(MODELS).length / 2) + 1)
+  assert.match(formatChanged(catalogueWith({ gone: half })), /format change/)
+})
+
+test('the server refuses a paid model before contacting Venice, and leaves it out of /v1/models', async (t) => {
+  setLiveCatalogue(catalogueWith({ paid: ['qwen3-6-27b'], agent: ['default'] }), '2026-12-19T00:00:00.000Z')
+  const server = createHttpServer(createServer())
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => {
+    server.close()
+    setLiveCatalogue(null)
+  })
+  const base = `http://127.0.0.1:${server.address().port}`
+
+  const response = await fetch(`${base}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'qwen3-6-27b', messages: [{ role: 'user', content: 'hi' }] }),
+  })
+  const body = await response.json()
+  assert.equal(response.status, 400)
+  assert.equal(body.error.code, 'model_not_available')
+  assert.match(body.error.message, /uses credits on Venice now/)
+
+  const list = await (await fetch(`${base}/v1/models`)).json()
+  const ids = list.data.map((model) => model.id)
+  assert.ok(!ids.includes('qwen3-6-27b'))
+  assert.equal(ids.length, Object.keys(MODELS).length - 1)
+  const moved = list.data.find((model) => model.id === DEFAULT_MODEL)
+  assert.equal(moved.route, 'classic')
+  assert.equal(moved.context_length, MODELS[DEFAULT_MODEL].classicWindow)
+
+  assert.deepEqual(catalogueSummary(), { checked: '2026-12-19T00:00:00.000Z', refused: ['qwen3-6-27b'], classic: [DEFAULT_MODEL], unmeasured: [] })
+})
+
+test('sync leaves out what the running proxy refuses', async (t) => {
+  const summary = { checked: '2026-12-19T00:00:00.000Z', refused: ['qwen3-6-27b'], classic: [DEFAULT_MODEL] }
+  const proxy = createHttpServer((req, res) => {
+    res.writeHead(req.url === '/health' ? 200 : 404, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(req.url === '/health' ? { ok: true, catalogue: summary } : {}))
+  })
+  await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve))
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'sync-catalogue-'))
+  t.after(() => {
+    proxy.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const file = path.join(dir, 'opencode.json')
+  const script = fileURLToPath(new URL('../src/sync.mjs', import.meta.url))
+  const baseURL = `http://127.0.0.1:${proxy.address().port}/v1`
+  // async spawn: the fake proxy runs in this process and must keep answering
+  const output = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [script, '--config', file, '--base-url', baseURL], { stdio: ['ignore', 'pipe', 'pipe'] })
+    let text = ''
+    child.stdout.on('data', (chunk) => (text += chunk))
+    child.stderr.on('data', (chunk) => (text += chunk))
+    child.on('error', reject)
+    child.on('close', (code) => (code === 0 ? resolve(text) : reject(new Error(text))))
+  })
+  const models = JSON.parse(readFileSync(file, 'utf8')).provider['venice-web'].models
+  assert.ok(!('qwen3-6-27b' in models))
+  assert.equal(Object.keys(models).length, Object.keys(MODELS).length - 1)
+  assert.equal(models[DEFAULT_MODEL].limit.context, MODELS[DEFAULT_MODEL].classicWindow)
+  assert.match(output, /no longer free on Venice: qwen3-6-27b/)
+})

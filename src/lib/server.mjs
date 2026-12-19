@@ -37,7 +37,8 @@ import {
   NATIVE_CALL_REMINDER,
   NATIVE_LOOP_GAVE_UP,
 } from './emulate.mjs'
-import { MODELS, openCodeLimit, routeFor, servedAnother } from './models.mjs'
+import { MODELS, openCodeLimit, servedAnother } from './models.mjs'
+import { catalogueSummary, liveCatalogue, liveModel, refusal, routeOf } from './catalogue.mjs'
 import { CLASSIC_PATH, classicPromptTokens, classicReader, hasRewrittenCaret, samplingOptions, toClassicRequest } from './classic.mjs'
 import { debugRaw, log, preview, warn } from './log.mjs'
 import { deepStripNulls, repairJsonControlChars } from './sanitize.mjs'
@@ -107,17 +108,25 @@ async function readJson(req) {
   }
 }
 
-/** Model catalog in OpenAI shape. */
+/** The models that may be sent now (catalogue.mjs), in the static table's order. */
+const liveModels = () =>
+  Object.keys(MODELS)
+    .map((id) => [id, liveModel(id, liveCatalogue(), chatRouteOverride)])
+    .filter(([, model]) => model)
+
+/** Model catalog in OpenAI shape; `route` and the limits let `sync` follow the live catalogue. */
 function modelList() {
   return {
     object: 'list',
-    data: Object.entries(MODELS).map(([id, model]) => ({
+    data: liveModels().map(([id, model]) => ({
       id,
       object: 'model',
       owned_by: providerID,
       name: model.name,
+      route: model.route,
       // what the model's route really reads (docs/PROTOCOL.md §2d)
       context_length: openCodeLimit(model).context,
+      max_output_tokens: openCodeLimit(model).output,
     })),
   }
 }
@@ -274,9 +283,13 @@ function sendChat(request, mapping, signal) {
  */
 async function askJudge(body, message, signal) {
   const model = judgeModel || body.model
+  if (refusal(model, liveCatalogue())) {
+    warn(`  ~ judge: ${model} is not free on Venice any more, keeping the reply`)
+    return null
+  }
   const timeout = AbortSignal.timeout(judgeTimeoutMs)
   try {
-    const route = routeFor(model, chatRouteOverride)
+    const route = routeOf(model, liveCatalogue(), chatRouteOverride)
     const response = await sendChat(
       buildJudgeRequest(body, message, model),
       { route, images: [] },
@@ -682,7 +695,10 @@ async function handleImageEdits(req, res) {
 async function handleChat(req, res) {
   const body = await readJson(req)
   const mapping = toVeniceRequest(body)
-  mapping.route = routeFor(body.model, chatRouteOverride)
+  // a built-in model Venice now bills or dropped is never sent (catalogue.mjs)
+  const refused = refusal(body.model, liveCatalogue())
+  if (refused) throw new RequestError(refused, 'model_not_available')
+  mapping.route = routeOf(body.model, liveCatalogue(), chatRouteOverride)
   // honoured on the classic route only; the agent route ignores them
   mapping.sampling = samplingOptions(body, MODELS[body.model])
 
@@ -792,7 +808,8 @@ export function createServer() {
           ok: !!session,
           account: session?.email || (session?.veniceAuth ? 'wallet' : null),
           provider: providerID,
-          models: Object.keys(MODELS).length,
+          models: liveModels().length,
+          catalogue: catalogueSummary(),
         })
       }
 
