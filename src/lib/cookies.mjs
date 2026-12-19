@@ -14,7 +14,7 @@
  * else can be passed with `--cookie` + `--ua`.
  */
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdtempSync, readdirSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { createDecipheriv, pbkdf2Sync } from 'node:crypto'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
@@ -53,7 +53,10 @@ function firefoxProfiles(profile) {
     // Flatpak keeps its own profile store; snap and native share ~/.mozilla.
     add(path.join(home, '.var', 'app', 'org.mozilla.firefox', '.mozilla', 'firefox'), (name) => name.endsWith('.default') || name.endsWith('.default-release'))
   }
-  return dirs.map((dir) => path.join(dir, 'cookies.sqlite'))
+  // Every profile is tried in turn; the release profile first, since a new
+  // install also creates an unused `.default` next to it.
+  const rank = (dir) => (dir.endsWith('.default-release') ? 0 : 1)
+  return dirs.sort((a, b) => rank(a) - rank(b)).map((dir) => path.join(dir, 'cookies.sqlite'))
 }
 
 function candidatePaths(browser, profile) {
@@ -143,56 +146,65 @@ function firefoxVersion(browser) {
   }
 }
 
-/** Copies a live cookie DB out of the way and returns its rows. */
+/** Copies a live cookie DB out of the way, returns its rows and deletes the copy. */
 function readRows(db, isFirefox) {
-  const copy = path.join(mkdtempSync(path.join(tmpdir(), 'venice-cookie-')), 'Cookies')
-  copyFileSync(db, copy)
-  // Firefox keeps WAL journaling; a hot copy needs its sidecars to see recent writes.
-  if (isFirefox) {
-    for (const ext of ['-wal', '-shm']) if (existsSync(`${db}${ext}`)) copyFileSync(`${db}${ext}`, `${copy}${ext}`)
+  const dir = mkdtempSync(path.join(tmpdir(), 'venice-cookie-'))
+  try {
+    const copy = path.join(dir, 'Cookies')
+    copyFileSync(db, copy)
+    // Firefox keeps WAL journaling; a hot copy needs its sidecars to see recent writes.
+    if (isFirefox) {
+      for (const ext of ['-wal', '-shm']) if (existsSync(`${db}${ext}`)) copyFileSync(`${db}${ext}`, `${copy}${ext}`)
+    }
+    const sql = isFirefox
+      ? `select host,name,value from moz_cookies where host in (${COOKIE_HOSTS.map((h) => `'${h}'`).join(',')})`
+      : `select host_key,name,hex(encrypted_value) as hex from cookies where host_key in (${COOKIE_HOSTS.map((h) => `'${h}'`).join(',')})`
+    const rows = execFileSync('sqlite3', [copy, '-json', sql], { encoding: 'utf8' })
+    return rows.trim() ? JSON.parse(rows) : []
+  } finally {
+    // The copy holds every cookie of the profile, Firefox's in plain text.
+    rmSync(dir, { recursive: true, force: true })
   }
-  const sql = isFirefox
-    ? `select host,name,value from moz_cookies where host in (${COOKIE_HOSTS.map((h) => `'${h}'`).join(',')})`
-    : `select host_key,name,hex(encrypted_value) as hex from cookies where host_key in (${COOKIE_HOSTS.map((h) => `'${h}'`).join(',')})`
-  const rows = execFileSync('sqlite3', [copy, '-json', sql], { encoding: 'utf8' })
-  return rows.trim() ? JSON.parse(rows) : []
 }
 
 function readFromBrowser(name, profile) {
   const browser = BROWSERS[name]
   const isFirefox = browser.kind === 'firefox'
-  const db = candidatePaths(browser, profile).find(existsSync)
-  if (!db) return null
+  // The first profile with a database is not always the signed-in one, so each
+  // is read until one holds a venice.ai session.
+  const dbs = candidatePaths(browser, profile).filter(existsSync)
+  if (dbs.length === 0) return null
 
   const key = isFirefox ? null : pbkdf2Sync(passwordFor(browser), 'saltysalt', process.platform === 'darwin' ? 1003 : 1, 16, 'sha1')
-  const parsed = readRows(db, isFirefox)
-  let client = null
-  let veniceAuth = null
   let undecryptable = false
-  for (const row of parsed) {
-    if (row.name !== '__client' && row.name !== '__venice-auth.session-token') continue
-    let value
-    if (isFirefox) {
-      value = row.value
-    } else {
-      try {
-        value = decrypt(Buffer.from(row.hex, 'hex'), key)
-      } catch {
-        undecryptable = true
-        continue
+  for (const db of dbs) {
+    let client = null
+    let veniceAuth = null
+    for (const row of readRows(db, isFirefox)) {
+      if (row.name !== '__client' && row.name !== '__venice-auth.session-token') continue
+      let value
+      if (isFirefox) {
+        value = row.value
+      } else {
+        try {
+          value = decrypt(Buffer.from(row.hex, 'hex'), key)
+        } catch {
+          undecryptable = true
+          continue
+        }
       }
+      if (row.name === '__client') client = value
+      else veniceAuth = value
     }
-    if (row.name === '__client') client = value
-    else veniceAuth = value
+    if (client || veniceAuth) return { client, veniceAuth, userAgent: browserUserAgent(browser), source: browser.label }
   }
   // The cookie is there but the key is wrong: saying "no cookie" sent people
   // looking for a sign-in problem instead of a keyring one.
-  if (!client && !veniceAuth && undecryptable) {
+  if (undecryptable) {
     const store = process.platform === 'darwin' ? `the Keychain entry "${browser.keychain}"` : 'the keyring password (secret-tool)'
     throw new Error(`found the venice.ai cookie but could not decrypt it; check ${store}, or pass --cookie/--ua`)
   }
-  if (!client && !veniceAuth) return null
-  return { client, veniceAuth, userAgent: browserUserAgent(browser), source: browser.label }
+  return null
 }
 
 /** Tries the requested browsers (or all of them) in order. */

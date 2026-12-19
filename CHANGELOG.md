@@ -2,15 +2,19 @@
 
 ## Unreleased
 
-- **The proxy updates itself.** `venice-web-update` fetches the newest release
-  tag, refuses a checkout with local changes, checks that the fetched code is
-  this project and carries a higher version, then copies it over the install
-  directory and restarts the background service; `--check` only reports whether
-  an update exists. `venice-web-update --timer` (or `install.sh --auto-update`)
-  installs a systemd/launchd timer that does it every 24 hours, and
-  `VENICE_WEB_UPDATE=auto` lets a running proxy run the same check itself. The
-  session file is untouched, so no new login is needed.
-
+- **`src/update.mjs` installs the newest release.** `node src/update.mjs` in the
+  install directory (or `./install.sh --update`) finds the highest `v<version>`
+  release tag, clones it, checks that it is this project at that version and
+  newer than the installed one, copies it over the install directory and
+  restarts the background service; `--check` only reports whether a newer
+  release exists. A git checkout is left to `git pull`, and the session file is
+  untouched, so no new login is needed.
+- **Firefox sign-in.** `venice-web-login --browser firefox` reads the session
+  from Firefox's `cookies.sqlite` on macOS and Linux (native and Flatpak
+  profiles); Firefox is also tried last when no browser is named. Every profile
+  is now read until one holds a venice.ai session, for Chromium browsers too,
+  so an empty profile no longer hides the signed-in one, and the temporary copy
+  of the cookie database is deleted right after reading.
 - **Wallet sign-in works.** Signing in to venice.ai with a wallet creates no Clerk
   session (Clerk reports the browser signed out), so login used to fail with
   "no active Venice session found in those cookies". The wallet session lives in
