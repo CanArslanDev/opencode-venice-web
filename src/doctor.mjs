@@ -55,6 +55,18 @@ async function main() {
     const response = await fetch(`http://${host}:${port}/health`, { signal: AbortSignal.timeout(3000) })
     const body = await response.json()
     check(response.ok && body.ok, `proxy on ${host}:${port}`, body.account ? `signed in as ${body.account}` : 'no account')
+    const catalogue = body.catalogue
+    if (catalogue?.checked) {
+      const notes = [
+        catalogue.refused.length ? `refused (no longer free): ${catalogue.refused.join(', ')}` : '',
+        catalogue.classic.length ? `moved to the classic route: ${catalogue.classic.join(', ')}` : '',
+        catalogue.unmeasured?.length ? `new on Venice, not measured yet: ${catalogue.unmeasured.join(', ')}` : '',
+      ].filter(Boolean)
+      log(` info  Venice catalogue read ${catalogue.checked}${notes.length ? `; ${notes.join('; ')}` : ', nothing changed'}`)
+      if (catalogue.refused.length) log('       run the sync command so OpenCode stops offering the refused models')
+    } else if (catalogue) {
+      log(' info  the proxy has not read Venice\'s catalogue yet; the built-in model list applies')
+    }
   } catch (error) {
     check(false, `proxy on ${host}:${port}`, `not reachable (${error.message}); start it or install the service`)
   }

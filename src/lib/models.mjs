@@ -31,8 +31,6 @@
  */
 export const MODELS = {
   'deepseek-v4-1-flash-free': { name: 'DeepSeek V4.1 Flash Uncensored (web)', route: 'agent', context: 524288, window: 240000, classicWindow: 34000, output: 32768, reasoning: true, vision: true },
-  'deepseek-v4-1-flash': { name: 'DeepSeek V4.1 Flash 1017 (web)', route: 'agent', context: 1000000, window: 600000, output: 131072, reasoning: true, vision: true },
-  'z-ai-glm-5-3-flash': { name: 'GLM 5.3 Flash (web)', route: 'agent', context: 1048576, window: 400000, output: 131072, reasoning: true, vision: true },
   'qwen-3-8-27b': { name: 'Qwen 3.8 27B (web)', context: 262144, window: 130000, output: 65536, reasoning: true, vision: true },
   'qwen3-6-27b': { name: 'Qwen 3.6 27B (web)', context: 256000, window: 32000, output: 65536, reasoning: true, vision: true },
   'qwen3-5-35b-a3b': { name: 'Qwen 3.5 35B A3B (web)', context: 256000, window: 32000, output: 16384, reasoning: true, vision: true },

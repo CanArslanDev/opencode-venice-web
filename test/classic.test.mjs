@@ -294,7 +294,7 @@ test('each model takes the route that really serves it', () => {
   assert.equal(routeFor('qwen3-5-35b-a3b'), 'classic')
   assert.equal(routeFor('zai-org-glm-5.2'), 'classic')
   const agent = Object.keys(MODELS).filter((id) => routeFor(id) === 'agent')
-  assert.deepEqual(agent, ['deepseek-v4-1-flash-free', 'deepseek-v4-1-flash', 'z-ai-glm-5-3-flash'])
+  assert.deepEqual(agent, ['deepseek-v4-1-flash-free'])
 })
 
 test('VENICE_WEB_CHAT_ROUTE sends every model down one route', () => {

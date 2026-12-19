@@ -73,6 +73,15 @@ node src/sync.mjs            # rewrite the provider entry
 
 Then check `~/.config/opencode/opencode.json` contains `provider.venice-web` with `options.baseURL` pointing at your port. If you run OpenCode with a project-level `opencode.json`, run `sync --config ./opencode.json` too.
 
+## `400 model_not_available`: "uses credits on Venice now" or "not in Venice's model catalogue"
+
+The proxy reads Venice's live model catalogue every 6 hours and refuses a model that Venice now bills or no longer offers, so no credit is spent by surprise. Pick another model, then refresh OpenCode's list:
+
+```sh
+node src/sync.mjs     # leaves out what the running proxy refuses
+node src/doctor.mjs   # shows what the catalogue changed
+```
+
 ## Port already in use
 
 ```sh
@@ -250,7 +259,7 @@ The error body names the offending field/path; compare it with `docs/PROTOCOL.md
 
 ## `temperature`/`top_p`/`max_tokens` are ignored
 
-The agent route, which `deepseek-v4-1-flash-free`, `deepseek-v4-1-flash` and `z-ai-glm-5-3-flash` use, does not support them. Every other model goes through the classic route, which does. To get them with those three too, start the proxy with `VENICE_WEB_CHAT_ROUTE=classic`; the classic route reads less of a long prompt (`docs/PROTOCOL.md` §2d).
+The agent route, which `deepseek-v4-1-flash-free` uses, does not support them. Every other model goes through the classic route, which does. To get them with that model too, start the proxy with `VENICE_WEB_CHAT_ROUTE=classic`; the classic route reads less of a long prompt (`docs/PROTOCOL.md` §2d).
 
 ## `403 creator_access_required` on every chat request
 
@@ -270,7 +279,7 @@ The classic route rewrites `^4[0-9]` in a model's output as `^1^[0-9]` (Venice r
 
 ## A model forgets the start of a long session
 
-Every model except the three agent-route ones (`deepseek-v4-1-flash-free`, `deepseek-v4-1-flash`, `z-ai-glm-5-3-flash`) runs on the classic route, which reads only the end of a long prompt: about 32k tokens on most models, tool list and system prompt included (`docs/PROTOCOL.md` §2d). `venice-web-sync` writes those limits into the OpenCode config so OpenCode compacts in time; rerun it after updating. For long sessions use an agent-route model, `zai-org-glm-5.2` or `qwen-3-8-27b`.
+Every model except `deepseek-v4-1-flash-free`, which runs on the agent route, runs on the classic route, which reads only the end of a long prompt: about 32k tokens on most models, tool list and system prompt included (`docs/PROTOCOL.md` §2d). `venice-web-sync` writes those limits into the OpenCode config so OpenCode compacts in time; rerun it after updating. For long sessions use `deepseek-v4-1-flash-free`, `zai-org-glm-5.2` or `qwen-3-8-27b`.
 
 ## Uninstall
 

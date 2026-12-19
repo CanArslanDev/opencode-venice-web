@@ -14,6 +14,7 @@ import { host, port, requestTimeoutMs, sessionFile } from './lib/config.mjs'
 import { log, warn } from './lib/log.mjs'
 import { loadSession, mintToken } from './lib/venice.mjs'
 import { modelIds } from './lib/models.mjs'
+import { watchCatalogue } from './lib/catalogue.mjs'
 
 const loginCmd = fileURLToPath(new URL('./login.mjs', import.meta.url))
 
@@ -39,12 +40,15 @@ http.listen(port, host, async () => {
   })
   if (!session) {
     warn(`no usable session yet - sign in with: node ${loginCmd}  (or run the login command)`)
+    watchCatalogue({ now: false })
     return
   }
   log(`account: ${session.email || session.uid || 'unknown'} (UA: ${session.userAgent.slice(0, 40)}…)`)
   mintToken()
     .then((token) => log(token ? 'Clerk session token ready' : 'wallet session: requests carry the session cookie, no token to mint'))
     .catch((error) => warn('token mint failed:', error.message))
+    // after the token, so the catalogue read does not mint a second one at the same time
+    .finally(() => watchCatalogue())
 })
 
 http.keepAliveTimeout = 65_000
