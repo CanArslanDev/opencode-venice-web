@@ -55,6 +55,7 @@ Sign in at venice.ai in a supported browser first, then:
 
 ```sh
 node src/login.mjs --browser brave
+node src/login.mjs --browser firefox
 # or, when your browser is not supported:
 # copy the `__client` value (or the whole Cookie header) from a clerk.venice.ai request
 node src/login.mjs --cookie "__client=…" --ua "Mozilla/5.0 (…) Chrome/… Safari/537.36"
