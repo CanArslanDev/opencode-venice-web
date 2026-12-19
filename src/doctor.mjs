@@ -67,6 +67,13 @@ async function main() {
     } else if (catalogue) {
       log(' info  the proxy has not read Venice\'s catalogue yet; the built-in model list applies')
     }
+    const update = body.update
+    if (update) {
+      const mode = { auto: 'installed automatically', notify: 'reported only', off: 'not looked for' }[update.mode] ?? update.mode
+      if (update.installed) log(` info  venice-web ${update.installed} was installed; the proxy restarts into it after a minute without requests`)
+      else if (update.available) log(` warn  venice-web ${update.latest} is out (running ${body.version ?? 'unknown'}); update with: node src/update.mjs (from the install directory)`)
+      else log(` info  venice-web ${body.version ?? 'unknown'}; new releases are ${mode}${update.checked ? `, last looked ${update.checked}` : ''}`)
+    }
   } catch (error) {
     check(false, `proxy on ${host}:${port}`, `not reachable (${error.message}); start it or install the service`)
   }

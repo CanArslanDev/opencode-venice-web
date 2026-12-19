@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Updates install themselves.** The background service lists the release
+  tags once a day and installs a newer release in a separate process, then
+  restarts into it after a full minute in which no request of any OpenCode
+  session ran; launchd or systemd start the new code, so the proxy never
+  stops its own service. A release is installed only when it is this project
+  at the tag's version and its server module loads. `/health` and
+  `venice-web-doctor` show the running version and the last check.
+  `./install.sh --no-auto-update` or `VENICE_WEB_UPDATE=notify` only reports
+  new releases, `off` never looks; a proxy started by hand or a git checkout
+  is never updated automatically.
 - **A model Venice starts to bill is never sent.** The proxy reads Venice's
   live catalogue with your session when it starts and every 6 hours. A model
   that now uses credits or is no longer listed is refused with

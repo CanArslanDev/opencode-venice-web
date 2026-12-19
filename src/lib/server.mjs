@@ -39,6 +39,7 @@ import {
 } from './emulate.mjs'
 import { MODELS, openCodeLimit, servedAnother } from './models.mjs'
 import { catalogueSummary, liveCatalogue, liveModel, refusal, routeOf } from './catalogue.mjs'
+import { installedVersion, releaseState } from './update.mjs'
 import { CLASSIC_PATH, classicPromptTokens, classicReader, hasRewrittenCaret, samplingOptions, toClassicRequest } from './classic.mjs'
 import { debugRaw, log, preview, warn } from './log.mjs'
 import { deepStripNulls, repairJsonControlChars } from './sanitize.mjs'
@@ -810,6 +811,8 @@ export function createServer() {
           provider: providerID,
           models: liveModels().length,
           catalogue: catalogueSummary(),
+          version: installedVersion(),
+          update: releaseState(),
         })
       }
 

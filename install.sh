@@ -13,6 +13,8 @@
 #   ./install.sh --uninstall --purge   ... and delete the stored session
 #   ./install.sh --update        install the newest release over an existing install
 #                                and restart the service (src/update.mjs)
+#   ./install.sh --no-auto-update  the service only reports new releases instead of
+#                                  installing them (VENICE_WEB_UPDATE=notify)
 #
 #   curl -fsSL https://raw.githubusercontent.com/CanArslanDev/opencode-venice-web/main/install.sh | sh -s -- --default
 #
@@ -40,6 +42,7 @@ DEFAULT=0
 UNINSTALL=0
 PURGE=0
 UPDATE_ONLY=0
+UPDATE_MODE=auto
 
 for arg in "$@"; do
   case "$arg" in
@@ -51,7 +54,8 @@ for arg in "$@"; do
     --uninstall) UNINSTALL=1 ;;
     --purge) PURGE=1 ;;
     --update) UPDATE_ONLY=1 ;;
-    -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --no-auto-update) UPDATE_MODE=notify ;;
+    -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) printf 'unknown option: %s\n' "$arg" >&2; exit 2 ;;
   esac
 done
@@ -177,6 +181,7 @@ if [ "$SERVICE" = "1" ]; then
     sed -e "s|__NODE__|$NODE_BIN|g" \
         -e "s|__PROXY__|$INSTALL_DIR/src/proxy.mjs|g" \
         -e "s|__LOG__|$CONFIG_DIR/proxy.log|g" \
+        -e "s|__UPDATE__|$UPDATE_MODE|g" \
         "$INSTALL_DIR/packaging/$LABEL.plist" > "$PLIST"
     stop_service
     start_service || die "could not start the launchd service ($LABEL); start it manually: launchctl load -w $PLIST"
@@ -186,6 +191,7 @@ if [ "$SERVICE" = "1" ]; then
     sed -e "s|__NODE__|$NODE_BIN|g" \
         -e "s|__PROXY__|$INSTALL_DIR/src/proxy.mjs|g" \
         -e "s|__LOG__|$CONFIG_DIR/proxy.log|g" \
+        -e "s|__UPDATE__|$UPDATE_MODE|g" \
         "$INSTALL_DIR/packaging/$LABEL.service" > "$UNIT"
     systemctl --user daemon-reload
     start_service || say "start it with: systemctl --user start $LABEL"

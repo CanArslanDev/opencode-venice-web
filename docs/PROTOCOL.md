@@ -379,6 +379,10 @@ So the proxy sends one agent call per requested image, in parallel, with a seed 
 
 **The live catalogue at runtime** (`src/lib/catalogue.mjs`). The proxy reads `GET /api/app/models` and `GET /api/v2/agents/configuration_options` with the user's session (the same two requests the web app makes, on `outerface.venice.ai`) when it starts and every 6 hours. It only takes away from the static table: a model now marked `usesCredits: true`, or no longer listed as active, is refused with `400 model_not_available` before anything is sent; an agent-route model missing from the agent route's list goes to the classic route with its `classicWindow` (or 32000). `/v1/models` and `/health` (`catalogue`: `checked`, `refused`, `classic`, `unmeasured`) reflect it, and `sync` leaves out what the running proxy refuses. A read in which more than half of the static models are missing is treated as a format change and ignored; with no readable catalogue the static table applies unchanged. Free text models the table lacks are only logged (`unmeasured`).
 
+## 6b. Automatic updates
+
+**Restarting under a running OpenCode session** (2026-12-19, OpenCode 1.19.5). An automatic update restarts the proxy (`src/lib/update.mjs`), which leaves the port closed for a moment (launchd: under a second; systemd: `RestartSec=3`). A request that lands in that gap is not lost: with the proxy started 7 s after `opencode run`, OpenCode logged `AI_APICallError: Cannot connect to API: ECONNREFUSED` twice, sent the request again 3 s after the proxy came up, and printed the answer. The proxy still waits for a minute without requests from any session before it restarts, so this only matters for a session whose tool step runs longer than that.
+
 ## 7. Version pins
 
 | Header / query | Value | Where |

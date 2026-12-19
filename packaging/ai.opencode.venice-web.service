@@ -1,5 +1,5 @@
 [Unit]
-# Linux systemd --user unit. install.sh replaces __NODE__, __PROXY__ and __LOG__.
+# Linux systemd --user unit. install.sh replaces __NODE__, __PROXY__, __LOG__ and __UPDATE__.
 Description=venice.ai web session as a local OpenAI-compatible endpoint (OpenCode)
 After=network-online.target
 
@@ -8,6 +8,10 @@ Type=simple
 ExecStart=__NODE__ __PROXY__
 Restart=always
 RestartSec=3
+# this is the service, so an automatic update may exit and let Restart= start the new code
+Environment=VENICE_WEB_SERVICE=1
+# new releases: auto (install), notify (report only) or off
+Environment=VENICE_WEB_UPDATE=__UPDATE__
 StandardOutput=append:__LOG__
 StandardError=append:__LOG__
 

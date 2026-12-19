@@ -20,12 +20,12 @@
  * install directory is touched, so the session file in `VENICE_WEB_CONFIG_DIR`
  * survives.
  */
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { updateRepo } from './config.mjs'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { updateMode, updateRepo } from './config.mjs'
 import { warn } from './log.mjs'
 
 /** Install root, i.e. the directory holding `src/`, `packaging/` and `package.json`. */
@@ -82,12 +82,17 @@ export function installable(dir = installDir) {
 export function latestRelease(repo = updateRepo) {
   let out
   try {
-    out = execFileSync('git', ['ls-remote', '--tags', '--refs', repo], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    out = execFileSync('git', ['ls-remote', '--tags', '--refs', repo], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 })
   } catch (error) {
     const lines = String(error.stderr || error.message).trim().split('\n')
     throw new Error(`could not list the releases of ${repo}: ${lines[lines.length - 1]}`)
   }
-  const tags = out
+  return highestRelease(out)
+}
+
+/** The highest release tag in `git ls-remote --tags` output, or null. */
+export function highestRelease(output) {
+  const tags = String(output)
     .split('\n')
     .map((line) => line.split('\t')[1]?.replace('refs/tags/', ''))
     .filter((tag) => tag && RELEASE_TAG.test(tag))
@@ -126,6 +131,26 @@ export function checkCandidate(dir, tag) {
   return pkg.version
 }
 
+/**
+ * Checks that fetched code loads: the server module and everything it imports
+ * are imported once in a separate Node process, so a release that would crash
+ * at start is never copied over a working install.
+ */
+export function checkLoads(dir) {
+  const server = pathToFileURL(path.join(dir, 'src', 'lib', 'server.mjs')).href
+  try {
+    execFileSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(server)})`], {
+      cwd: dir,
+      env: { ...process.env, VENICE_WEB_UPDATE: 'off' },
+      stdio: ['ignore', 'ignore', 'pipe'],
+      timeout: 30_000,
+    })
+  } catch (error) {
+    const lines = String(error.stderr || error.message).trim().split('\n').filter((line) => /Error/.test(line))
+    throw new Error(`the fetched code does not load: ${lines[0] ?? 'it did not finish'}`)
+  }
+}
+
 /** Copies a checked candidate over the install directory. */
 export function applyCandidate(from, to = installDir) {
   for (const item of COPY) {
@@ -160,6 +185,7 @@ export function update({ dir = installDir, repo = updateRepo, restart = false } 
   const fetched = fetchRelease(check.tag, repo)
   try {
     const to = checkCandidate(fetched.dir, check.tag)
+    checkLoads(fetched.dir)
     applyCandidate(fetched.dir, dir)
     return { updated: true, from: check.from, to, restarted: restart ? restartService() : false }
   } finally {
@@ -197,4 +223,148 @@ export function restartService() {
     warn(`could not restart the service (${error.message.split('\n')[0]}); restart it yourself`)
     return false
   }
+}
+
+// ------------------------------------------------------- release watch
+
+/** How often a running proxy looks for a newer release, and how long after start it looks first. */
+export const NOTICE_EVERY_MS = 24 * 3_600_000
+const NOTICE_FIRST_MS = 60_000
+
+let release = null
+
+/** The last release check: `{ mode, checked, latest, available, installed }`. */
+export const releaseState = () => ({ mode: updateMode, checked: null, latest: null, available: false, installed: null, ...release })
+
+/** What to tell the user about a newer release, or null when there is none. */
+export function updateNotice(state, dir = installDir) {
+  if (!state?.available) return null
+  const how = installable(dir).ok ? `node ${path.join(dir, 'src', 'update.mjs')}` : 'git pull'
+  return `venice-web ${state.latest} is out (this is ${installedVersion(dir) ?? 'an unknown version'}); update with: ${how}`
+}
+
+/**
+ * Lists the release tags without blocking the proxy and records whether one
+ * is newer than the install. Never throws and never logs a failure (no
+ * network, no git): looking is only a notice.
+ */
+export function checkReleases({ repo = updateRepo, dir = installDir } = {}) {
+  return new Promise((resolve) => {
+    execFile('git', ['ls-remote', '--tags', '--refs', repo], { encoding: 'utf8', timeout: 30_000 }, (error, stdout) => {
+      if (error) return resolve(release)
+      const tag = highestRelease(stdout)
+      const from = installedVersion(dir)
+      const latest = tag ? tag.slice(1) : null
+      release = { ...release, checked: new Date().toISOString(), latest, available: !!latest && (!from || compareVersions(latest, from) > 0) }
+      resolve(release)
+    })
+  })
+}
+
+/** How long no request may have run, in any OpenCode session, before an automatic update restarts the proxy. */
+export const QUIET_MS = 60_000
+
+/**
+ * Counts the requests being answered (every OpenCode session goes through the
+ * same proxy) and says when nothing has run for `quietMs`: the only moment an
+ * automatic update may restart the proxy, so no session is cut mid-answer and
+ * a session between two steps (a tool running on its side) is not caught
+ * either, unless that step takes longer than `quietMs`.
+ */
+export function idleGate({ quietMs = QUIET_MS, now = Date.now } = {}) {
+  let running = 0
+  let last = now()
+  return {
+    start() {
+      running++
+      last = now()
+    },
+    end() {
+      running = Math.max(0, running - 1)
+      last = now()
+    },
+    idle: () => running === 0 && now() - last >= quietMs,
+    get running() {
+      return running
+    },
+  }
+}
+
+/**
+ * Whether this process is the installed background service, which launchd
+ * (`KeepAlive`) or systemd (`Restart=always`) starts again when it exits. The
+ * service templates set `VENICE_WEB_SERVICE=1`; services installed before that
+ * are known by launchd's `XPC_SERVICE_NAME` or the systemd unit's cgroup.
+ */
+export function runningAsService({ env = process.env, platform = process.platform, cgroup = () => readFileSync('/proc/self/cgroup', 'utf8') } = {}) {
+  if (env.VENICE_WEB_SERVICE === '1') return true
+  if (platform === 'darwin') return env.XPC_SERVICE_NAME === LABEL
+  if (platform === 'linux') {
+    try {
+      return cgroup().includes(`${LABEL}.service`)
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
+/**
+ * Installs the newest release in a separate process (`src/update.mjs
+ * --no-restart`: fetch the tag, check it is this project and loads, copy it
+ * over the install), so the proxy keeps answering meanwhile.
+ *
+ * @returns {Promise<{ ok: boolean, version: string|null, error?: string }>}
+ */
+export function installInBackground({ dir = installDir, repo = updateRepo } = {}) {
+  const before = installedVersion(dir)
+  return new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      [path.join(dir, 'src', 'update.mjs'), '--no-restart'],
+      { cwd: dir, encoding: 'utf8', timeout: 180_000, env: { ...process.env, VENICE_WEB_UPDATE_REPO: repo } },
+      (error, stdout, stderr) => {
+        const version = installedVersion(dir)
+        if (!error && version && (!before || compareVersions(version, before) > 0)) return resolve({ ok: true, version })
+        const lines = String(stderr || stdout || error?.message || '').trim().split('\n')
+        resolve({ ok: false, version, error: lines[lines.length - 1].replace(/^\S+Z\s+/, '') || 'nothing was installed' })
+      },
+    )
+  })
+}
+
+/**
+ * The proxy's daily release check. With `auto`, when the proxy runs as the
+ * installed service and the install is not a git checkout, a newer release is
+ * installed in the background and `restart()` is called; the caller exits once
+ * no request is running and the service manager starts the new code. Otherwise
+ * (or when installing fails) the new release is reported once per version.
+ */
+export function watchReleases({ log = warn, restart = () => {}, dir = installDir, repo = updateRepo } = {}) {
+  if (updateMode === 'off') return
+  let told = null
+  let installing = false
+  const run = async () => {
+    if (installing) return
+    const state = await checkReleases({ repo, dir })
+    if (!state?.available) return
+    const auto = updateMode === 'auto' && runningAsService() && installable(dir).ok
+    if (auto) {
+      installing = true
+      const result = await installInBackground({ dir, repo })
+      if (result.ok) {
+        release = { ...release, installed: result.version, available: false }
+        log(`venice-web ${result.version} installed automatically; restarting after a minute without requests`)
+        return restart()
+      }
+      installing = false
+      if (state.latest !== told) log(`venice-web ${state.latest} could not be installed automatically (${result.error})`)
+    }
+    if (state.latest !== told) {
+      told = state.latest
+      log(updateNotice(state, dir))
+    }
+  }
+  setTimeout(run, NOTICE_FIRST_MS).unref()
+  setInterval(run, NOTICE_EVERY_MS).unref()
 }

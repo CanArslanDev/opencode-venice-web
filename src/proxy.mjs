@@ -15,13 +15,22 @@ import { log, warn } from './lib/log.mjs'
 import { loadSession, mintToken } from './lib/venice.mjs'
 import { modelIds } from './lib/models.mjs'
 import { watchCatalogue } from './lib/catalogue.mjs'
+import { idleGate, watchReleases } from './lib/update.mjs'
 
 const loginCmd = fileURLToPath(new URL('./login.mjs', import.meta.url))
 
 const http = createHttpServer({ requestTimeout: 0, headersTimeout: 0 })
 const handler = createServer()
 
+// requests of every session: an automatic update restarts only after a quiet minute
+const gate = idleGate()
+
 http.on('request', (req, res) => {
+  // a health check (doctor, monitoring) is not a session and must not hold the restart off
+  if (!/^\/(health)?(\?|$)/.test(req.url ?? '')) {
+    gate.start()
+    res.once('close', () => gate.end())
+  }
   handler(req, res).catch((error) => {
     warn('unhandled error:', error.stack ?? error.message)
     if (!res.headersSent) {
@@ -31,8 +40,25 @@ http.on('request', (req, res) => {
   })
 })
 
+/**
+ * After an automatic update (update.mjs `watchReleases`): exit once no request
+ * of any session has run for a minute (`idleGate()`). The service manager (launchd `KeepAlive`, systemd
+ * `Restart=always`) starts the new code; nothing here calls launchctl, which
+ * would stop this process before it could start the new one.
+ */
+function restartWhenIdle() {
+  const timer = setInterval(() => {
+    if (!gate.idle()) return
+    clearInterval(timer)
+    log('restarting into the new version')
+    http.close()
+    process.exit(0)
+  }, 1000)
+}
+
 http.listen(port, host, async () => {
   log(`venice-web proxy on http://${host}:${port}/v1 - ${modelIds.length} free web models`)
+  watchReleases({ restart: restartWhenIdle })
   log(`session: ${sessionFile}`)
   const session = await loadSession().catch((error) => {
     warn('could not read the session:', error.message)

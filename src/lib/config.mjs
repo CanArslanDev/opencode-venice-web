@@ -79,6 +79,18 @@ export const judgeEnabled = process.env.VENICE_WEB_JUDGE !== '0'
 export const judgeModel = process.env.VENICE_WEB_JUDGE_MODEL ?? 'deepseek-v4-1-flash-free'
 export const judgeTimeoutMs = Number(process.env.VENICE_WEB_JUDGE_TIMEOUT ?? 45_000)
 
+/**
+ * What the proxy does about new releases (`v<version>` tags of `updateRepo`),
+ * looked for once a day: `auto` (default) installs one when the proxy runs as
+ * the installed service and restarts once no request is running, `notify` only
+ * reports it (log, `/health`, doctor), `off` (or `0`) never looks.
+ */
+export const updateMode = (() => {
+  const value = String(process.env.VENICE_WEB_UPDATE ?? 'auto').trim().toLowerCase()
+  if (value === 'off' || value === '0') return 'off'
+  return value === 'notify' ? 'notify' : 'auto'
+})()
+
 /** Where `src/update.mjs` looks for releases (`v<version>` tags). */
 export const updateRepo = process.env.VENICE_WEB_UPDATE_REPO ?? 'https://github.com/CanArslanDev/opencode-venice-web.git'
 
