@@ -23,6 +23,8 @@ src/lib/imagegen.mjs          image generation/editing: agent instructions, imag
 src/lib/emulate.mjs           tool-call emulation: prompt, envelope parser, SSE reader, translation, retry heuristics
 src/lib/server.mjs            routing + live chunk translation (reasoning, keepalive) + retry logic
 src/lib/cookies.mjs           browser cookie reading: Chromium decryption (macOS Keychain / Linux secret-tool), plain Firefox cookies
+src/lib/update.mjs            update: newest release tag, candidate checks, file copy, service restart
+src/update.mjs                update CLI (--check, --no-restart)
 src/lib/lenient-json.mjs      structural JSON reader for broken envelopes (pure)
 src/lib/sanitize.mjs          NUL byte scrubbing + lenient JSON control character repair
 src/lib/log.mjs               request log, warnings, debug.log writer
@@ -35,6 +37,7 @@ test/imagegen.test.mjs        image generation/editing: validation, instructions
 test/classic.test.mjs         classic route: request conversion, stream reader, served-model and compaction detection
 test/sync.test.mjs            sync: which proxy address is written or kept (runs the script on a temp config)
 test/cookies.test.mjs         Firefox profile discovery and cookie reading on a temp HOME
+test/update.test.mjs          update: release tag choice, candidate checks, git checkouts refused, install into a temp dir
 test/tokens.test.mjs          prompt token estimate: images by pixel size, never base64 as text
 test/images.test.mjs          image input: data URLs, which images are sent, placement, multipart encoding
 test/server-loop.test.mjs     Venice tool-loop detection in collectStream (fake SSE)
@@ -53,6 +56,7 @@ packaging/                    launchd plist / systemd unit templates (__NODE__ _
 npm test                       # unit tests, no network
 node test/smoke.mjs            # needs a running, signed-in proxy
 node src/login.mjs             # refresh cookies (browser must be signed in)
+node src/update.mjs --check    # is there a newer release tag? (run from the install dir)
 VENICE_WEB_PORT=4000 node src/proxy.mjs
 VENICE_WEB_DEBUG=1 node src/proxy.mjs   # writes debug.log with raw model replies
 VENICE_WEB_DUMP=/tmp/req.json node src/proxy.mjs

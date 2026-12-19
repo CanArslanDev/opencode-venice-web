@@ -20,7 +20,8 @@
     "venice-web": "./src/proxy.mjs",
     "venice-web-login": "./src/login.mjs",
     "venice-web-sync": "./src/sync.mjs",
-    "venice-web-doctor": "./src/doctor.mjs"
+    "venice-web-doctor": "./src/doctor.mjs",
+    "venice-web-update": "./src/update.mjs"
   },
   "files": [
     "src",
@@ -35,6 +36,7 @@
     "login": "node ./src/login.mjs",
     "sync": "node ./src/sync.mjs",
     "doctor": "node ./src/doctor.mjs",
+    "update": "node ./src/update.mjs",
     "test": "node --test",
     "test:smoke": "node test/smoke.mjs"
   },

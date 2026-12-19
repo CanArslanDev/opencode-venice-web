@@ -11,6 +11,8 @@
 #                                       already scrubs NUL bytes itself)
 #   ./install.sh --uninstall     remove code, service and the provider entry
 #   ./install.sh --uninstall --purge   ... and delete the stored session
+#   ./install.sh --update        install the newest release over an existing install
+#                                and restart the service (src/update.mjs)
 #
 #   curl -fsSL https://raw.githubusercontent.com/CanArslanDev/opencode-venice-web/main/install.sh | sh -s -- --default
 #
@@ -37,6 +39,7 @@ DO_LOGIN=0
 DEFAULT=0
 UNINSTALL=0
 PURGE=0
+UPDATE_ONLY=0
 
 for arg in "$@"; do
   case "$arg" in
@@ -47,7 +50,8 @@ for arg in "$@"; do
     --with-nul-plugin) NUL_PLUGIN=1 ;;
     --uninstall) UNINSTALL=1 ;;
     --purge) PURGE=1 ;;
-    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --update) UPDATE_ONLY=1 ;;
+    -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) printf 'unknown option: %s\n' "$arg" >&2; exit 2 ;;
   esac
 done
@@ -102,6 +106,15 @@ if [ "$UNINSTALL" = "1" ]; then
     say "removed $INSTALL_DIR (session kept in $CONFIG_DIR)"
   fi
   exit 0
+fi
+
+# ------------------------------------------------------------------- update only
+
+if [ "$UPDATE_ONLY" = "1" ]; then
+  [ -f "$INSTALL_DIR/package.json" ] || die "no install found in $INSTALL_DIR; run ./install.sh first"
+  [ -f "$INSTALL_DIR/src/update.mjs" ] || die "this install predates the update command; run ./install.sh once"
+  node "$INSTALL_DIR/src/update.mjs"
+  exit $?
 fi
 
 # ------------------------------------------------------------------- checks
@@ -194,4 +207,5 @@ fi
 
 say ""
 say "finished. verify with:  node $INSTALL_DIR/src/doctor.mjs"
+say "update later with:  node $INSTALL_DIR/src/update.mjs"
 say "then restart OpenCode and choose a model such as venice-web/deepseek-v4-1-flash-free"

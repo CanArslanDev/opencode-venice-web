@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **`src/update.mjs` installs the newest release.** `node src/update.mjs` in the
+  install directory (or `./install.sh --update`) finds the highest `v<version>`
+  release tag, clones it, checks that it is this project at that version and
+  newer than the installed one, copies it over the install directory and
+  restarts the background service; `--check` only reports whether a newer
+  release exists. A git checkout is left to `git pull`, and the session file is
+  untouched, so no new login is needed.
 - **Firefox sign-in.** `venice-web-login --browser firefox` reads the session
   from Firefox's `cookies.sqlite` on macOS and Linux (native and Flatpak
   profiles); Firefox is also tried last when no browser is named. Every profile

@@ -79,6 +79,9 @@ export const judgeEnabled = process.env.VENICE_WEB_JUDGE !== '0'
 export const judgeModel = process.env.VENICE_WEB_JUDGE_MODEL ?? 'deepseek-v4-1-flash-free'
 export const judgeTimeoutMs = Number(process.env.VENICE_WEB_JUDGE_TIMEOUT ?? 45_000)
 
+/** Where `src/update.mjs` looks for releases (`v<version>` tags). */
+export const updateRepo = process.env.VENICE_WEB_UPDATE_REPO ?? 'https://github.com/CanArslanDev/opencode-venice-web.git'
+
 /**
  * Forces one chat route for every text model: `agent` (`/agents/ad-hoc`) or
  * `classic` (`/api/inference/chat`, the web app's ordinary chat). Unset, each

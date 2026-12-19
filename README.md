@@ -67,6 +67,15 @@ node src/doctor.mjs      # or venice-web-doctor
 curl -s 127.0.0.1:3456/health
 ```
 
+### Updating
+
+```sh
+node ~/.local/share/opencode-venice-web/src/update.mjs          # install the newest release, restart the service
+node ~/.local/share/opencode-venice-web/src/update.mjs --check  # only say whether there is one
+```
+
+It installs the highest `v<version>` release tag over the install directory and restarts the background service; the session is kept, so no new login is needed. `./install.sh --update` does the same. A git checkout is updated with `git pull` instead. When a release changes the model list, run `node ~/.local/share/opencode-venice-web/src/sync.mjs` afterwards so OpenCode sees it.
+
 ---
 
 ## How it works
@@ -155,6 +164,8 @@ curl -s 127.0.0.1:3456/v1/images/edits -F image=@photo.png -F 'prompt=make the s
 | `node src/sync.mjs --base-url <url>` | point OpenCode at a proxy on another machine (kept on later syncs) |
 | `node src/sync.mjs --remove` | remove the provider again |
 | `node src/doctor.mjs` | diagnose node/session/proxy/config |
+| `node src/update.mjs` | install the newest release and restart the service (from the install directory) |
+| `node src/update.mjs --check` | only report whether a newer release exists |
 | `npm test` | unit tests for the parser and translator |
 | `node test/smoke.mjs` | end-to-end smoke test against a running proxy |
 
