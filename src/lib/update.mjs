@@ -8,7 +8,8 @@
  * never checks for updates or contacts GitHub.
  *
  * In order:
- *  - a git checkout is never touched (`installable`): `git pull` updates it,
+ *  - a git checkout with local changes is refused (`installable`); a clean one
+ *    is updated with `git pull` instead of being copied over,
  *  - the newest release is the highest `v<major>.<minor>.<patch>` tag
  *    (`latestRelease`); branches and pre-release tags are never installed,
  *  - the fetched code must hold the files the proxy needs and a package.json
@@ -69,9 +70,20 @@ export function compareVersions(a, b) {
   return 0
 }
 
-/** Whether an update may write to this directory: not a git checkout. */
+/**
+ * Whether an update may write to this directory. A git checkout is updated
+ * too, with `git pull`, which keeps its history and branch; only a checkout
+ * with local changes is refused (a copy would drop them silently).
+ */
 export function installable(dir = installDir) {
-  if (existsSync(path.join(dir, '.git'))) return { ok: false, reason: `${dir} is a git checkout; update it with git pull` }
+  if (!existsSync(path.join(dir, '.git'))) return { ok: true, reason: '' }
+  try {
+    const changes = execFileSync('git', ['status', '--porcelain', '--untracked-files=no'], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+    if (changes) return { ok: false, reason: `${dir} is a git checkout with local changes; commit or stash them first` }
+  } catch (error) {
+    const lines = String(error.stderr || error.message).trim().split('\n')
+    return { ok: false, reason: `git status failed in ${dir}: ${lines[lines.length - 1]}` }
+  }
   return { ok: true, reason: '' }
 }
 
@@ -170,6 +182,27 @@ export function checkForUpdate({ dir = installDir, repo = updateRepo } = {}) {
 }
 
 /**
+ * Updates a clean git checkout by fetching the release tag and fast-forwarding
+ * onto it. A checkout that diverged (its own commits) is refused rather than
+ * merged, so a local branch is never rewritten.
+ */
+function pullCheckout(dir, check, restart) {
+  const git = (args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  try {
+    // a shallow fetch marks the fetched tip as a graft, so the merge would see
+    // unrelated histories; drop the marker and the shared parent comes back
+    git(['fetch', '--quiet', '--tags', 'origin', check.tag])
+    rmSync(path.join(dir, '.git', 'shallow'), { force: true })
+    git(['merge', '--ff-only', '--quiet', 'FETCH_HEAD'])
+  } catch (error) {
+    const lines = String(error.stderr || error.message).trim().split('\n')
+    return { updated: false, from: check.from, to: check.to, reason: `git could not fast-forward ${dir}: ${lines[lines.length - 1]}` }
+  }
+  checkLoads(dir)
+  return { updated: true, from: check.from, to: check.to, restarted: restart ? restartService() : false }
+}
+
+/**
  * Installs the newest release when it is newer than the installed one.
  *
  * @param {{ dir?: string, repo?: string, restart?: boolean }} options
@@ -181,6 +214,9 @@ export function update({ dir = installDir, repo = updateRepo, restart = false } 
 
   const check = checkForUpdate({ dir, repo })
   if (!check.available) return { updated: false, from: check.from, to: check.to, reason: check.reason ?? `already at ${check.from}` }
+
+  // a checkout keeps its history and branch: fast-forward it to the tag instead
+  if (existsSync(path.join(dir, '.git'))) return pullCheckout(dir, check, restart)
 
   const fetched = fetchRelease(check.tag, repo)
   try {
@@ -239,7 +275,7 @@ export const releaseState = () => ({ mode: updateMode, checked: null, latest: nu
 /** What to tell the user about a newer release, or null when there is none. */
 export function updateNotice(state, dir = installDir) {
   if (!state?.available) return null
-  const how = installable(dir).ok ? `node ${path.join(dir, 'src', 'update.mjs')}` : 'git pull'
+  const how = existsSync(path.join(dir, '.git')) ? `git pull in ${dir}` : `node ${path.join(dir, 'src', 'update.mjs')}`
   return `venice-web ${state.latest} is out (this is ${installedVersion(dir) ?? 'an unknown version'}); update with: ${how}`
 }
 

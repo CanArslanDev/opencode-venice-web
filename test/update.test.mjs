@@ -108,18 +108,28 @@ test('checkCandidate refuses other projects and a tag that does not match the ve
   }
 })
 
-test('a git checkout is never updated', () => {
+test('a clean git checkout is fast-forwarded to the release, a dirty one is refused', () => {
   const remote = repoWithReleases('0.2.0', '0.3.0')
-  const checkout = repoWithReleases('0.2.0')
+  const clone = tmp('venice-update-clone-')
+  git(clone, 'clone', '-q', remote, 'checkout')
+  const checkout = path.join(clone, 'checkout')
   try {
-    assert.equal(installable(checkout).ok, false)
+    git(checkout, 'checkout', '-q', 'v0.2.0')
+    assert.equal(installable(checkout).ok, true)
+
+    writeFileSync(path.join(checkout, 'src', 'proxy.mjs'), '// local edit\n')
+    const dirty = update({ dir: checkout, repo: remote })
+    assert.equal(dirty.updated, false)
+    assert.match(dirty.reason, /local changes/)
+
+    git(checkout, 'checkout', '--', 'src/proxy.mjs')
     const result = update({ dir: checkout, repo: remote })
-    assert.equal(result.updated, false)
-    assert.match(result.reason, /git pull/)
-    assert.equal(installedVersion(checkout), '0.2.0')
+    assert.equal(result.updated, true, result.reason)
+    assert.equal(installedVersion(checkout), '0.3.0')
+    assert.equal(readFileSync(path.join(checkout, 'src', 'proxy.mjs'), 'utf8'), '// proxy 0.3.0\n')
   } finally {
     rmSync(remote, { recursive: true, force: true })
-    rmSync(checkout, { recursive: true, force: true })
+    rmSync(clone, { recursive: true, force: true })
   }
 })
 
@@ -200,8 +210,8 @@ test('checkReleases says whether a newer release exists, and never throws', asyn
     // unreachable: the last state stays, no exception
     const after = await checkReleases({ repo: path.join(remote, 'missing'), dir: install })
     assert.equal(after.latest, '0.3.0')
-    // a git checkout is told to pull
-    assert.match(updateNotice({ available: true, latest: '9.0.0' }, root), /update with: git pull/)
+    // a git checkout is told to pull, an install to run the update command
+    assert.match(updateNotice({ available: true, latest: '9.0.0' }, root), /update with: git pull in /)
   } finally {
     rmSync(remote, { recursive: true, force: true })
     rmSync(install, { recursive: true, force: true })

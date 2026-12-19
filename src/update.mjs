@@ -7,7 +7,8 @@
  *   node src/update.mjs --no-restart # install it, leave restarting to you
  *
  * Run it from the install directory (`~/.local/share/opencode-venice-web` by
- * default); a git checkout is updated with `git pull` instead.
+ * default). A git checkout is fast-forwarded to the release tag, so its
+ * history stays; a checkout with local changes is refused.
  */
 import path from 'node:path'
 import { log, warn } from './lib/log.mjs'
