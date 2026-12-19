@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Firefox sign-in.** `venice-web-login --browser firefox` reads the session
+  from Firefox's `cookies.sqlite` on macOS and Linux (native and Flatpak
+  profiles); Firefox is also tried last when no browser is named. Every profile
+  is now read until one holds a venice.ai session, for Chromium browsers too,
+  so an empty profile no longer hides the signed-in one, and the temporary copy
+  of the cookie database is deleted right after reading.
 - **Wallet sign-in works.** Signing in to venice.ai with a wallet creates no Clerk
   session (Clerk reports the browser signed out), so login used to fail with
   "no active Venice session found in those cookies". The wallet session lives in
