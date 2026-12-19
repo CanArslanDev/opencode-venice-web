@@ -76,6 +76,8 @@ node ~/.local/share/opencode-venice-web/src/update.mjs --check  # only say wheth
 
 It installs the highest `v<version>` release tag over the install directory and restarts the background service; the session is kept, so no new login is needed. `./install.sh --update` does the same. A git checkout is updated with `git pull` instead. When a release changes the model list, run `node ~/.local/share/opencode-venice-web/src/sync.mjs` afterwards so OpenCode sees it.
 
+**Automatic updates.** The background service does this by itself: once a day it lists the release tags (`git ls-remote` on GitHub), and when there is a newer one it installs it in a separate process and restarts into it. It only restarts after a full minute in which no request of any OpenCode session ran, so a session is never cut mid-answer, and it only takes a release that is this project at the tag's version and that loads (a release that would crash at start is never copied over a working install). `venice-web-doctor` and `/health` show the running version and the last check. To get a notice instead (log, `/health`, doctor), install with `./install.sh --no-auto-update` or set `VENICE_WEB_UPDATE=notify`; `off` stops looking. A proxy started by hand, and a git checkout, are never updated automatically.
+
 ---
 
 ## How it works
@@ -188,13 +190,15 @@ All environment variables are optional; the defaults are what the installer uses
 | `VENICE_WEB_DEBUG` | off | write every raw model reply to `<config dir>/debug.log` |
 | `VENICE_WEB_DUMP` | off | dump the last translated upstream request |
 | `VENICE_WEB_TRANSPORT` | `auto` | client for the inference host: `auto` (curl when installed), `curl`, `fetch` |
-| `VENICE_WEB_CHAT_ROUTE` | per model | forces one chat route for every model: `agent` or `classic`. Unset, the three models Venice's agent runs (both DeepSeek V4.1 Flash models and GLM 5.3 Flash) take the agent route and every other model the classic route, the only one that really serves them (`docs/PROTOCOL.md` §2d) |
+| `VENICE_WEB_CHAT_ROUTE` | per model | forces one chat route for every model: `agent` or `classic`. Unset, `deepseek-v4-1-flash-free` (the free model Venice's agent runs) takes the agent route and every other model the classic route, the only one that really serves them (`docs/PROTOCOL.md` §2d) |
 | `VENICE_WEB_CURL` | `curl` | curl binary to use |
 | `VENICE_WEB_CURL_TLS_ARGS` | auto | extra TLS flags for curl, space separated; auto is `--tlsv1.3` for an OpenSSL build (Linux) and nothing otherwise, empty sends none |
 | `VENICE_WEB_TIMEOUT` | `900000` | per-request upstream timeout (ms) |
 | `VENICE_WEB_CF_RETRIES` | `2` | how often a request that Cloudflare answers with its challenge page is sent again |
 | `VENICE_WEB_CF_RETRY_DELAY` | `750` | wait before the first of those retries (ms); it grows with each one |
 | `VENICE_WEB_PROVIDER_ID` | `venice-web` | provider name `sync` writes into the OpenCode config |
+| `VENICE_WEB_UPDATE` | `auto` | new releases, looked for once a day: `auto` installs one (installed service only) and restarts after a quiet minute, `notify` only reports it, `off` never looks |
+| `VENICE_WEB_UPDATE_REPO` | this project on GitHub | where releases (`v<version>` tags) come from |
 | `VENICE_WEB_JUDGE` | on | `0` turns off the judge that checks whether a turn may end |
 | `VENICE_WEB_JUDGE_MODEL` | `deepseek-v4-1-flash-free` | model for the judge (empty: the request's own model) |
 | `VENICE_WEB_JUDGE_TIMEOUT` | `45000` | judge timeout (ms); a late judge keeps the reply |
@@ -210,6 +214,7 @@ All environment variables are optional; the defaults are what the installer uses
 - Only `clerk.venice.ai` and `outerface.venice.ai` are contacted (inference through the system `curl`; its headers go through a private `0600` file that is deleted as soon as curl has read it, so the token never appears in the process list); the proxy is bound to loopback by default. Anything that can reach it can use your Venice account, so do not expose the port publicly without thinking about it.
 - No password is stored (unlike password-based proxies). Logging out of venice.ai in the browser invalidates the cookie; `/out` from the browser plus a fresh login fixes it.
 - Requests leave your machine exactly as the web app would send them: same user agent, same headers, no extra telemetry.
+- Once a day the proxy lists this project's release tags on GitHub (`git ls-remote`, nothing about you is sent; GitHub sees your IP address). The installed service then installs a newer release by itself (see [Updating](#updating)); that means it runs whatever is tagged as a release on this repository, checked only to be this project at the tag's version. If you prefer to review releases first, use `--no-auto-update` / `VENICE_WEB_UPDATE=notify`, or `off` to never contact GitHub.
 
 ---
 

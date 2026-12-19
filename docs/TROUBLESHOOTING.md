@@ -275,7 +275,7 @@ Venice limits how fast one account may send chat requests; it showed up after a 
 
 ## A regex the model wrote has `^1^[` in it
 
-The classic route rewrites `^4[0-9]` in a model's output as `^1^[0-9]` (Venice reads it as a citation; `docs/PROTOCOL.md` §2d). The proxy logs `the classic route rewrote a caret pattern` when it sees one but cannot restore the number. The agent-route models (`deepseek-v4-1-flash-free`, `deepseek-v4-1-flash`, `z-ai-glm-5-3-flash`) are not affected; with another model, fix the pattern by hand or ask for `[4][0-9][0-9]` instead of `^4[0-9][0-9]`.
+The classic route rewrites `^4[0-9]` in a model's output as `^1^[0-9]` (Venice reads it as a citation; `docs/PROTOCOL.md` §2d). The proxy logs `the classic route rewrote a caret pattern` when it sees one but cannot restore the number. `deepseek-v4-1-flash-free`, on the agent route, is not affected; with another model, fix the pattern by hand or ask for `[4][0-9][0-9]` instead of `^4[0-9][0-9]`.
 
 ## A model forgets the start of a long session
 

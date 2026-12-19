@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  macOS LaunchAgent template. install.sh replaces __NODE__, __PROXY__ and __LOG__.
+  macOS LaunchAgent template. install.sh replaces __NODE__, __PROXY__, __LOG__ and __UPDATE__.
   Keep the process alive: the proxy is stateless and cheap, and OpenCode expects
   the endpoint to be there whenever a session starts.
 -->
@@ -18,6 +18,15 @@
   <true/>
   <key>KeepAlive</key>
   <true/>
+  <!-- VENICE_WEB_SERVICE: this is the service, so an automatic update may exit
+       and let KeepAlive start the new code; VENICE_WEB_UPDATE: auto|notify|off -->
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>VENICE_WEB_SERVICE</key>
+    <string>1</string>
+    <key>VENICE_WEB_UPDATE</key>
+    <string>__UPDATE__</string>
+  </dict>
   <key>ProcessType</key>
   <string>Background</string>
   <key>StandardOutPath</key>
