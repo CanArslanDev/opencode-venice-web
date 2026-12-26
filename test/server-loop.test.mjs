@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { acceptsFallback, collectStream, shouldTryClassicRoute } from '../src/lib/server.mjs'
+import { acceptsFallback, collectStream, openaiChunks, shouldTryClassicRoute } from '../src/lib/server.mjs'
 import {
   NATIVE_CALL_REMINDER,
   NATIVE_LOOP_GAVE_UP,
@@ -138,6 +138,97 @@ test('NATIVE_LOOP_GAVE_UP does not tell the model its tools are broken', () => {
 })
 
 const SHELL_TOOL = { type: 'function', function: { name: 'shell', description: 'Run a command', parameters: { type: 'object', properties: { command: { type: 'string' } } } } }
+
+const largeCatalogue = () => ({
+  model: 'deepseek-v4-1-flash-free',
+  messages: [{ role: 'user', content: 'Look up the code' }],
+  tools: [SHELL_TOOL, ...Array.from({ length: 32 }, (_, i) => ({
+    type: 'function',
+    function: {
+      name: `my-docs_find-${i}`, description: `Look up a code in directory ${i}`,
+      parameters: { type: 'object', properties: { key: { type: 'string', description: `schema-${i}:` + 'x'.repeat(800) } }, required: ['key'] },
+    },
+  }))],
+})
+const envelope = (...calls) => JSON.stringify({ content: '', status: 'continue', tool_calls: calls })
+const describe = { name: 'mcp_describe', arguments: { names: ['my-docs_find-5'] } }
+const lookup = { name: 'my-docs_find-5', arguments: { key: 'test' } }
+const reply = (...calls) => sse(message(0, envelope(...calls))).body
+
+test('large catalogues keep recent and required tools and never shadow a real mcp_describe', () => {
+  const body = largeCatalogue()
+  body.tool_choice = { type: 'function', function: { name: 'my-docs_find-4' } }
+  body.messages.unshift({ role: 'assistant', tool_calls: [{ id: 'a', function: { name: lookup.name, arguments: '{}' } }] })
+  const mapping = toVeniceRequest(body)
+  const prompt = mapping.request.systemPrompt.instructions
+  assert.match(prompt, /schema-4:/)
+  assert.match(prompt, /schema-5:/)
+  assert.doesNotMatch(prompt, /schema-6:/)
+  assert.match(prompt, /my-docs_find-6/)
+  assert.match(prompt, /Run a command/)
+  assert.equal(mapping.toolNames.has(describe.name), false)
+  assert.ok(mapping.toolTokens < 2000)
+  body.tools.push({ type: 'function', function: { name: describe.name, parameters: {} } })
+  assert.equal(toVeniceRequest(body).deferred, undefined)
+  assert.equal(toVeniceRequest(body).toolNames.has(describe.name), true)
+  body.tool_choice = 'none'
+  assert.equal(toVeniceRequest(body).emulatedTools, false)
+})
+
+test('MCP schemas are resolved internally and retained during retries, without running a partial batch', async () => {
+  const body = largeCatalogue()
+  const agent = { ...toVeniceRequest(body), route: 'agent' }
+  const requests = []
+  const send = async (request) => {
+    requests.push(request)
+    return { ok: true, body: requests.length === 1 ? reply({ name: lookup.name, arguments: {} }) : reply(lookup) }
+  }
+  const chunks = []
+  for await (const part of openaiChunks(body, agent, reply(describe, { name: 'shell', arguments: { command: 'ls' } }), null, { send })) chunks.push(part)
+  assert.equal(requests.length, 2)
+  for (const request of requests) {
+    assert.match(JSON.stringify(request.messages), /schema-5:/)
+    assert.doesNotMatch(JSON.stringify(request.messages), /schema-6:/)
+  }
+  assert.match(requests[1].messages.at(-1).content[0].text, /missing required argument/)
+  const calls = chunks.flatMap((part) => part.choices[0].delta.tool_calls ?? [])
+  assert.deepEqual(calls.map((call) => call.function.name), [lookup.name])
+  assert.deepEqual(JSON.parse(calls[0].function.arguments), lookup.arguments)
+  assert.equal(chunks.at(-1).choices[0].finish_reason, 'tool_calls')
+  assert.ok(chunks.at(-1).usage.prompt_tokens < 3000)
+  assert.doesNotMatch(JSON.stringify(chunks), /mcp_describe|schema-5:/)
+})
+
+test('a guessed MCP call on the classic route gets its schema before execution', async () => {
+  const body = largeCatalogue()
+  const target = { ...toVeniceRequest(body), route: 'classic' }
+  const classic = (call) => new Response(JSON.stringify({ kind: 'content', content: envelope(call) }) + '\n').body
+  const requests = []
+  const send = async (request) => {
+    requests.push(toClassicRequest(request))
+    return { ok: true, body: classic(lookup) }
+  }
+  const chunks = []
+  for await (const part of openaiChunks(body, target, classic({ name: lookup.name, arguments: {} }), null, { send })) chunks.push(part)
+  assert.equal(requests.length, 1)
+  assert.match(requests[0].prompt.at(-1).content, /schema-5:/)
+  assert.equal(chunks.at(-2).choices[0].delta.tool_calls[0].function.name, lookup.name)
+})
+
+test('repeated or unknown internal lookups cannot escape as client tool calls', async () => {
+  for (const name of [lookup.name, 'unlisted']) {
+    const body = largeCatalogue()
+    const agent = { ...toVeniceRequest(body), route: 'agent' }
+    let sent = 0
+    const invalid = { name: describe.name, arguments: { names: [name] } }
+    const send = async () => {
+      sent++
+      return { ok: true, body: reply(invalid) }
+    }
+    await assert.rejects(drain(openaiChunks(body, agent, reply(invalid), null, { send })), /Invalid tool calls/)
+    assert.equal(sent, name === lookup.name ? 3 : 2)
+  }
+})
 
 /** The request the fallback would send for a one-message tool turn of `model`. */
 const fallbackFor = (model, text = 'list files') => {

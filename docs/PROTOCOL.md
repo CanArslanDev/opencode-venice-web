@@ -196,6 +196,14 @@ So the proxy hides the tool machinery from Venice entirely and asks the model fo
 
 The proxy then emits real OpenAI `tool_calls` and, on the next turn, sends results back as a user message containing `{"tool_result": {"tool_call_id": …, "content": …}}`.
 
+### OpenCode V2 and MCP
+
+The `venice-mcp` primary agent denies `execute` with resource `*`. OpenCode then exposes MCP functions directly as `<server>_<tool>` and includes their schemas in the request. This preserves the wrapper filtering below. OpenCode owns the MCP connections and permission checks; the proxy only works with functions in the current request.
+
+When the function list exceeds 24,000 characters, `toolCatalogue()` tries a compact representation. There is no origin field, so names containing `_` are candidates, including some non-MCP functions. The named `tool_choice`, the three most recent distinct such names and functions without `_` retain their full definitions. Other entries carry the exact name and a short description. If this saves no space or the client supplies its own `mcp_describe`, the full list stays in place.
+
+`mcp_describe` with `{"names":["server_tool"]}` requests schemas internally. A direct attempt to call a deferred function also triggers discovery. `openaiChunks()` holds the entire batch, adds the selected definitions to a user reminder and asks for a fresh batch. Only the resulting real calls go to the client. A request can load up to four new schemas per round and two rounds in total. Retries reuse expanded definitions. No tool state is shared between requests. The prompt estimate counts the compact list and expanded definitions. `scripts/smoke-mcp.mjs` exercises the round trip with a temporary local MCP server.
+
 ### Reliability measures
 
 A small model asked for a custom format is *usually* compliant, but not always. Four measures, each measured on ~6-12 runs of a real OpenCode session:

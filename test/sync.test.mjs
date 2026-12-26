@@ -45,3 +45,26 @@ test('sync --base-url replaces whatever was there', () => {
   assert.equal(baseOf(runSync(withBase('http://192.168.1.20:3456/v1'), '--base-url', 'http://10.0.0.5:4000/v1')), 'http://10.0.0.5:4000/v1')
   assert.equal(baseOf(runSync(null, '--base-url', 'http://10.0.0.5:4000/v1')), 'http://10.0.0.5:4000/v1')
 })
+
+test('sync adds direct MCP only to the Venice agent, without changing user defaults', () => {
+  const config = {
+    default_agent: 'build', model: 'other/model', agents: { build: { mode: 'primary' } },
+    mcp: { servers: { docs: { type: 'local', command: ['example'] } } },
+    providers: { custom: { name: 'keep' } },
+  }
+  const written = runSync(config, '--agent-only')
+  const { 'venice-mcp': agent, ...agents } = written.agents
+  assert.deepEqual({ ...written, agents }, config)
+  assert.equal(agent.mode, 'primary')
+  assert.deepEqual(agent.permissions.find((rule) => rule.action === 'execute'), { action: 'execute', resource: '*', effect: 'deny' })
+  assert.deepEqual(runSync(written).agents, written.agents)
+  assert.deepEqual(runSync(written, '--remove').agents, config.agents)
+})
+
+test('sync preserves customized and selected MCP agents', () => {
+  const custom = { agents: { 'venice-mcp': { disabled: true } } }
+  assert.deepEqual(runSync(custom).agents, custom.agents)
+  assert.deepEqual(runSync(custom, '--remove').agents, custom.agents)
+  const config = runSync({ default_agent: 'venice-mcp' })
+  assert.deepEqual(runSync(config, '--remove').agents, config.agents)
+})

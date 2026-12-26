@@ -440,6 +440,67 @@ export function normalizeToolName(name, available) {
  */
 const WRAPPER_TOOLS = new Set(['execute', 'search'])
 
+// OpenCode sends its MCP functions as <server>_<tool>. It gives us no separate
+// origin field. Keep the ordinary file tools and recent calls ready to use.
+// For small catalogues a second generation would cost more than it saves.
+const DESCRIBE = 'mcp_describe'
+function toolCatalogue(tools, messages, choice) {
+  const functions = tools.map((tool) => tool.function)
+  const full = JSON.stringify(functions)
+  if (full.length <= 24_000 || functions.some((fn) => fn.name === DESCRIBE)) return { text: full }
+
+  const recent = new Set()
+  for (let i = messages.length - 1; i >= 0 && recent.size < 3; i--) {
+    const message = messages[i]
+    if (message.role !== 'assistant' || !Array.isArray(message.tool_calls)) continue
+    for (const call of message.tool_calls) {
+      const name = call?.function?.name
+      if (typeof name === 'string' && name.includes('_')) recent.add(name)
+      if (recent.size === 3) break
+    }
+  }
+  const deferred = new Map()
+  const ready = []
+  const index = []
+  for (const fn of functions) {
+    if (!String(fn.name).includes('_') || fn.name === choice || recent.has(fn.name)) {
+      ready.push(fn)
+      continue
+    }
+    deferred.set(fn.name, fn)
+    index.push([fn.name, String(fn.description ?? '').replace(/\s+/g, ' ').slice(0, 100)])
+  }
+  const text = `${JSON.stringify(ready)}
+More tools [exact name, purpose]: ${JSON.stringify(index)}
+To see their arguments, use {"name":"${DESCRIBE}","arguments":{"names":["exact name"]}} in tool_calls first (up to 4 names). Then call the actual tools directly by their exact names.`
+  return deferred.size && text.length < full.length ? { text, deferred } : { text: full }
+}
+
+/**
+ * Handle a schema lookup locally, including an attempted call to a tool whose
+ * arguments the model has not seen yet. Nothing in that batch has run. Only
+ * definitions supplied by this client in this request can be disclosed.
+ */
+export function schemaLookup(message, deferred, expanded) {
+  if (!deferred || !message.tool_calls) return null
+  const names = new Set()
+  for (const { function: fn } of message.tool_calls) {
+    const args = fn.name === DESCRIBE ? safeJson(fn.arguments) : null
+    const requested = Array.isArray(args?.names) ? args.names : [args?.name ?? fn.name]
+    for (const name of requested) {
+      if (deferred.has(name) && !expanded.has(name)) names.add(name)
+    }
+  }
+  if (!names.size) return null
+  if (names.size > 4) {
+    message.problems.push('request at most 4 new tool definitions at once')
+    return null
+  }
+  const definitions = [...names].map((name) => deferred.get(name))
+  const reminder = `Tool definitions: ${JSON.stringify(definitions)}\nNo calls in this batch have run yet. Send the complete batch of actual tool calls now using these definitions, with "status":"continue".`
+  return { names, reminder }
+}
+
 /** Image types taken from a data URL. The proxy fetches nothing, so remote URLs stay text. */
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 
@@ -550,7 +611,7 @@ function safeJson(value) {
 /**
  * Builds the upstream request.
  *
- * @returns {{ request: object, toolNames: Set<string>, toolSchemas: Map<string, object>, emulatedTools: boolean, images: {mediaId: string, mimeType: string, data: Buffer}[] }}
+ * @returns {{ request: object, toolNames: Set<string>, toolSchemas: Map<string, object>, deferred?: Map<string, object>, toolTokens: number, emulatedTools: boolean, images: {mediaId: string, mimeType: string, data: Buffer}[] }}
  */
 export function toVeniceRequest(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new RequestError('the request body must be a JSON object')
@@ -641,9 +702,10 @@ export function toVeniceRequest(body) {
   let choice = body.tool_choice ?? 'auto'
   if (typeof choice === 'object') choice = choice.function?.name ?? 'auto'
 
+  const catalogue = toolCatalogue(tools, body.messages, choice)
   if (tools.length) {
     instructions.push(
-      `${TOOL_PROMPT}\nTool choice: ${JSON.stringify(choice)}.\nAvailable tools:\n${JSON.stringify(tools.map((tool) => tool.function))}`,
+      `${TOOL_PROMPT}\nTool choice: ${JSON.stringify(choice)}.\nAvailable tools:\n${catalogue.text}`,
     )
     const last = messages[messages.length - 1]
     const lastText = last?.content?.find((part) => part.type === 'output_text')?.text
@@ -668,6 +730,8 @@ export function toVeniceRequest(body) {
       ...reasoningMode(body),
     },
     toolNames: names,
+    deferred: catalogue.deferred,
+    toolTokens: tools.length ? countTokens(catalogue.text) : 0,
     toolSchemas: new Map(tools.map((tool) => [tool.function.name, tool.function.parameters ?? {}])),
     emulatedTools: tools.length > 0,
     // bytes for the `input_image` parts above; they travel as multipart fields

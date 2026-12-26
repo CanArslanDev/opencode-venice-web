@@ -23,6 +23,7 @@ import {
   preferAnswer,
   repeatAfterLoop,
   retryRequest,
+  schemaLookup,
   serverLoopMessage,
   shouldRetry,
   MAX_IMAGES,
@@ -33,6 +34,7 @@ import {
   requiredToolChoice,
   sseReader,
   toVeniceRequest,
+  withRetryReminder,
   writtenAfterNativeCall,
   NATIVE_CALL_REMINDER,
   NATIVE_LOOP_GAVE_UP,
@@ -356,7 +358,7 @@ export function acceptsFallback(fallbackState, fallbackMessage, current, decisio
  * upstream attempt (free on the web plan). `preferAnswer()` decides whether the
  * retry replaces the first answer, so a retry can never blank out a good reply.
  */
-async function* openaiChunks(body, mapping, upstreamBody, signal) {
+export async function* openaiChunks(body, mapping, upstreamBody, signal, { send = sendChat } = {}) {
   const id = `chatcmpl-${randomUUID().replaceAll('-', '')}`
   const created = Math.floor(Date.now() / 1000)
   const chunk = (delta, finish = null, extra = {}) => ({
@@ -370,8 +372,9 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
 
   yield chunk({ role: 'assistant', content: '' })
 
-  let state = yield* collectStream(upstreamBody, mapping, chunk, { stopServerLoop: mapping.emulatedTools })
+  let state
   let message = null
+  let toolTokens = mapping.toolTokens
   // the route of the reply that is sent, which the classic-route fallback changes
   let answeredRoute = mapping.route
 
@@ -382,7 +385,7 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
     const demanded = requiredToolChoice(body)
     const required = typeof demanded === 'string' && !mapping.toolNames.has(demanded) ? true : demanded
     let attempt = 0
-    const read = (text, collected) => {
+    const parse = (text, collected) => {
       // every attempt, not only the one that is kept: discarded retries are where
       // the odd replies hide
       debugRaw(
@@ -403,7 +406,43 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
       }
       return parsed
     }
-    message = read(state.text, state)
+    // Schema discovery stays inside this HTTP request. Keep the definitions on
+    // format retries and route changes, but never execute any of the lookups.
+    let baseRequest = mapping.request
+    const expanded = new Set()
+    let lookups = 0
+    async function* read(stream, target, request) {
+      for (;;) {
+        const collected = yield* collectStream(stream, target, chunk, { stopServerLoop: true })
+        const parsed = parse(collected.text, collected)
+        const lookup = schemaLookup(parsed, mapping.deferred, expanded)
+        if (!lookup || !collected.terminal) return { state: collected, message: parsed }
+        const { names, reminder } = lookup
+        if (++lookups > 2) throw new Error('Tool schema lookup limit reached before a tool call.')
+        const next = withRetryReminder(request, reminder)
+        if (target.route === 'classic') {
+          const model = MODELS[body.model]
+          const limit = model.classicWindow ?? model.window
+          if (limit && classicPromptTokens(toClassicRequest(next)) > limit) {
+            throw new Error('The requested tool definitions exceed the model context. Select a larger context or enable fewer tools.')
+          }
+        }
+        log(`  ~ loading tool schemas: ${[...names].join(', ')}`)
+        const response = await send(next, target, signal)
+        if (!response.ok) {
+          await response.body?.cancel()
+          throw new Error(`Tool schema follow-up failed: HTTP ${response.status}`)
+        }
+        for (const name of names) expanded.add(name)
+        toolTokens += countTokens(reminder)
+        baseRequest = request === baseRequest ? next : withRetryReminder(baseRequest, reminder)
+        request = next
+        stream = response.body
+      }
+    }
+    const first = yield* read(upstreamBody, mapping, baseRequest)
+    state = first.state
+    message = first.message
     const last = [...(body.messages ?? [])].reverse().find((item) => item.role !== 'system' && item.role !== 'developer')
     let judged = 0
     let formatRetries = 0
@@ -437,13 +476,13 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
       log(`  ~ ${decision.reason}, retrying...`)
       try {
         // the retry resends the same image parts, so their bytes go along again
-        const retryResponse = await sendChat(retryRequest(mapping.request, decision.reminder, { nativeLoop }), mapping, signal)
+        const request = retryRequest(baseRequest, decision.reminder, { nativeLoop })
+        const retryResponse = await send(request, mapping, signal)
         if (!retryResponse.ok) break
         // Every retry is stopped at a native call too: an answer written after
         // "Tool not found" is discarded anyway (writtenAfterNativeCall), so
         // reading the loop to the end only costs time.
-        const retryState = yield* collectStream(retryResponse.body, mapping, chunk, { stopServerLoop: true })
-        const retryMessage = read(retryState.text, retryState)
+        const { state: retryState, message: retryMessage } = yield* read(retryResponse.body, mapping, request)
         if (retryMessage.serverLoop) nativeLoop = true
         if (preferAnswer(retryMessage, message, { replaceAnswer: decision.replaceAnswer })) {
           state = retryState
@@ -467,20 +506,19 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
     // handing the turn back with the note, if the prompt fits what that route
     // reads (shouldTryClassicRoute).
     if (message.serverLoop) {
-      const fallbackRequest = retryRequest(mapping.request, NATIVE_CALL_REMINDER, { nativeLoop: true })
+      const fallbackRequest = retryRequest(baseRequest, NATIVE_CALL_REMINDER, { nativeLoop: true })
       const fallback = shouldTryClassicRoute(mapping, message, fallbackRequest)
       if (fallback.reason) log(`  ~ no classic-route fallback: ${fallback.reason}`)
       if (fallback.tryClassic) {
         log('  ~ every attempt hit the venice tool loop, trying the classic route...')
         try {
           const classicMapping = { ...mapping, route: 'classic' }
-          const fallbackResponse = await sendChat(fallbackRequest, classicMapping, signal)
+          const fallbackResponse = await send(fallbackRequest, classicMapping, signal)
           if (!fallbackResponse.ok) {
             await fallbackResponse.body?.cancel()
             warn(`  ~ classic-route fallback: HTTP ${fallbackResponse.status}`)
           } else {
-            const fallbackState = yield* collectStream(fallbackResponse.body, classicMapping, chunk, { stopServerLoop: true })
-            const fallbackMessage = read(fallbackState.text, fallbackState)
+            const { state: fallbackState, message: fallbackMessage } = yield* read(fallbackResponse.body, classicMapping, fallbackRequest)
             // Keep the reply only when the normal loop would accept it as it
             // stands: nothing that loop would retry for its format, and a final
             // answer after a tool result passed by the judge, which would
@@ -511,8 +549,11 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
 
     // every attempt looped: say so, without claiming the tools are broken
     if (message.serverLoop) message.content = NATIVE_LOOP_GAVE_UP
+    if (mapping.deferred && message.problems?.length) throw new Error(`Invalid tool calls: ${message.problems.join('; ')}`)
     // Never forward a blank assistant turn: it is invisible in the client.
     applyFallback(message, state.text)
+  } else {
+    state = yield* collectStream(upstreamBody, mapping, chunk)
   }
 
   if (!state.terminal) throw new Error('the Venice stream ended before response.completed')
@@ -532,7 +573,7 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
     contentForUsage = message.content ?? ''
     if (message.tool_calls) {
       finish = 'tool_calls'
-      log(`  <- tools: ${message.tool_calls.map((call) => `${call.function.name}(${call.function.arguments.slice(0, 80)})`).join(' | ')}`)
+      log(`  <- tools: ${message.tool_calls.map((call) => call.function.name).join(' | ')}`)
       yield chunk({
         content: message.content || '',
         tool_calls: message.tool_calls.map((call, index) => ({ index, ...call })),
@@ -543,7 +584,7 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
     }
   }
 
-  const prompt = promptTokens(body.messages, body.tools)
+  const prompt = promptTokens(body.messages) + toolTokens
   const completion = countTokens(contentForUsage) + countTokens(state.reasoning)
   yield chunk({}, finish, {
     usage: { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion },

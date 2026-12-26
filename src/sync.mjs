@@ -9,8 +9,10 @@
  *   node src/sync.mjs --config <path> # target another config file
  *   node src/sync.mjs --base-url <url> # proxy on another machine (kept on later syncs)
  *   node src/sync.mjs --no-catalogue  # write the built-in model list without asking the proxy
+ *   node src/sync.mjs --agent-only    # add the MCP agent without changing providers
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { isDeepStrictEqual } from 'node:util'
 import path from 'node:path'
 import os from 'node:os'
 import { port, providerID } from './lib/config.mjs'
@@ -62,14 +64,32 @@ async function catalogueOf(baseURL) {
   }
 }
 
+// OpenCode V2 lists MCP tools directly when this agent has no Code Mode.
+// Leave other agents, MCP servers, the selected model and the default agent alone.
+const agent = {
+  description: 'Use Venice Web with direct MCP tools',
+  mode: 'primary',
+  permissions: [
+    { action: 'external_directory', resource: '*', effect: 'ask' },
+    { action: 'execute', resource: '*', effect: 'deny' },
+  ],
+}
 const config = existsSync(configPath) ? JSON.parse(readFileSync(configPath, 'utf8')) : {}
+const agentOnly = args.includes('--agent-only')
+if (agentOnly && (args.includes('--remove') || args.includes('--default'))) {
+  throw new Error('--agent-only cannot be combined with --remove or --default')
+}
+const agentName = 'venice-mcp'
 let written = Object.keys(MODELS).length
 
 if (args.includes('--remove')) {
+  if (isDeepStrictEqual(config.agents?.[agentName], agent) && config.default_agent !== agentName) {
+    delete config.agents[agentName]
+  }
   delete config.provider?.[providerID]
   if (String(config.model ?? '').startsWith(`${providerID}/`)) delete config.model
   if (String(config.small_model ?? '').startsWith(`${providerID}/`)) delete config.small_model
-} else {
+} else if (!agentOnly) {
   config.$schema ??= 'https://opencode.ai/config.json'
   config.provider ??= {}
   const baseURL = providerBaseURL(config.provider[providerID]?.options?.baseURL, flag('base-url'))
@@ -109,11 +129,21 @@ if (args.includes('--remove')) {
   }
 }
 
+if (!args.includes('--remove')) {
+  config.agents ??= {}
+  if (!Object.hasOwn(config.agents, agentName)) config.agents[agentName] = agent
+  else if (!isDeepStrictEqual(config.agents[agentName], agent)) warn(`kept existing custom agent "${agentName}"`)
+}
+
 mkdirSync(path.dirname(configPath), { recursive: true })
-const tmp = `${configPath}.tmp`
-writeFileSync(tmp, `${JSON.stringify(config, null, 2)}\n`)
+const tmp = `${configPath}.${process.pid}.tmp`
+writeFileSync(tmp, `${JSON.stringify(config, null, 2)}\n`, {
+  flag: 'wx',
+  mode: existsSync(configPath) ? statSync(configPath).mode & 0o777 : 0o600,
+})
 renameSync(tmp, configPath)
 
-log(`updated ${configPath} - provider "${providerID}" with ${written} models`)
+if (!agentOnly) log(`updated ${configPath} - provider "${providerID}" with ${written} models`)
+if (!args.includes('--remove')) log(`select agent "${agentName}" and a ${providerID} model to use MCP tools directly`)
 if (args.includes('--default')) log(`default model: ${providerID}/${DEFAULT_MODEL}`)
 if (args.includes('--remove')) warn(`provider "${providerID}" removed`)

@@ -214,4 +214,7 @@ fi
 say ""
 say "finished. verify with:  node $INSTALL_DIR/src/doctor.mjs"
 say "update later with:  node $INSTALL_DIR/src/update.mjs"
-say "then restart OpenCode and choose a model such as venice-web/deepseek-v4-1-flash-free"
+say "choose a model such as venice-web/deepseek-v4-1-flash-free in OpenCode"
+if [ "$SYNC" = "1" ]; then
+  say "for MCP tools in OpenCode V2, also select the venice-mcp agent"
+fi
