@@ -4,17 +4,20 @@
  *
  * The proxy is not installed through npm, so nothing else would move an
  * install forward; without this, a fix only reaches a machine that reinstalls
- * by hand. It runs only when asked (`node src/update.mjs`): the proxy itself
- * never checks for updates or contacts GitHub.
+ * by hand. It runs when asked (`node src/update.mjs`) and, for the installed
+ * service, once a day (`watchReleases`), which never writes to a git checkout.
  *
  * In order:
- *  - a git checkout is never touched (`installable`): `git pull` updates it,
+ *  - a git checkout with local changes is refused (`installable`),
  *  - the newest release is the highest `v<major>.<minor>.<patch>` tag
  *    (`latestRelease`); branches and pre-release tags are never installed,
- *  - the fetched code must hold the files the proxy needs and a package.json
- *    with this project's name and the tag's version (`checkCandidate`),
  *  - that version must be higher than the installed one,
- *  - files are copied only after all of that passed (`applyCandidate`).
+ *  - the fetched code must hold the files the proxy needs and a package.json
+ *    with this project's name and the tag's version (`checkCandidate`), and it
+ *    must load (`checkLoads`),
+ *  - only after all of that passed are the files copied (`applyCandidate`); a
+ *    git checkout is fast-forwarded to the release instead (`fastForward`), so
+ *    its history and branch stay.
  *
  * The copied items are the ones `install.sh` installs; nothing outside the
  * install directory is touched, so the session file in `VENICE_WEB_CONFIG_DIR`
@@ -69,9 +72,44 @@ export function compareVersions(a, b) {
   return 0
 }
 
-/** Whether an update may write to this directory: not a git checkout. */
+/** What git sets for hooks and aliases: started from one, every git command here would work on that repository. */
+const REPOSITORY_ENV = /^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|PREFIX)$/
+
+/** Runs git and returns what it printed. Its messages stay English, for `gitError()` and the log. */
+function git(args, options = {}) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !REPOSITORY_ENV.test(name)))
+  return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, LC_ALL: 'C' }, ...options }).trim()
+}
+
+/**
+ * What went wrong in a failed git command: the first `fatal:` or `error:` line
+ * and the files git lists under it. The last line is often only advice
+ * ("Aborting", "and the repository exists.").
+ */
+function gitError(error) {
+  const lines = String(error.stderr || error.message).trim().split('\n')
+  const start = lines.findIndex((line) => /^(fatal|error): /.test(line))
+  if (start < 0) return lines[lines.length - 1]
+  const listed = lines.slice(start + 1).filter((line) => line.startsWith('\t'))
+  return [lines[start].replace(/^\w+: /, ''), ...listed.map((line) => line.trim())].join(' ')
+}
+
+/** A clone of the repository (or a worktree of one), not an install made of copied files. */
+export const isCheckout = (dir = installDir) => existsSync(path.join(dir, '.git'))
+
+/**
+ * Whether the update command may write to this directory: anything but a git
+ * checkout with local changes. An automatic update asks for more, it never
+ * writes to a checkout (`watchReleases`).
+ */
 export function installable(dir = installDir) {
-  if (existsSync(path.join(dir, '.git'))) return { ok: false, reason: `${dir} is a git checkout; update it with git pull` }
+  if (!isCheckout(dir)) return { ok: true, reason: '' }
+  try {
+    const changes = git(['status', '--porcelain', '--untracked-files=no'], { cwd: dir })
+    if (changes) return { ok: false, reason: `${dir} is a git checkout with local changes; stash them first` }
+  } catch (error) {
+    return { ok: false, reason: `git status failed in ${dir}: ${gitError(error)}` }
+  }
   return { ok: true, reason: '' }
 }
 
@@ -82,10 +120,9 @@ export function installable(dir = installDir) {
 export function latestRelease(repo = updateRepo) {
   let out
   try {
-    out = execFileSync('git', ['ls-remote', '--tags', '--refs', repo], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 })
+    out = git(['ls-remote', '--tags', '--refs', repo], { timeout: 30_000 })
   } catch (error) {
-    const lines = String(error.stderr || error.message).trim().split('\n')
-    throw new Error(`could not list the releases of ${repo}: ${lines[lines.length - 1]}`)
+    throw new Error(`could not list the releases of ${repo}: ${gitError(error)}`)
   }
   return highestRelease(out)
 }
@@ -111,11 +148,10 @@ export function fetchRelease(tag, repo = updateRepo) {
   const dir = path.join(parent, 'checkout')
   const cleanup = () => rmSync(parent, { recursive: true, force: true })
   try {
-    execFileSync('git', ['clone', '--quiet', '--depth', '1', '--branch', tag, repo, dir], { stdio: ['ignore', 'ignore', 'pipe'] })
+    git(['clone', '--quiet', '--depth', '1', '--branch', tag, repo, dir])
   } catch (error) {
     cleanup()
-    const lines = String(error.stderr || error.message).trim().split('\n')
-    throw new Error(`could not fetch ${tag} from ${repo}: ${lines[lines.length - 1]}`)
+    throw new Error(`could not fetch ${tag} from ${repo}: ${gitError(error)}`)
   }
   return { dir, cleanup }
 }
@@ -134,7 +170,7 @@ export function checkCandidate(dir, tag) {
 /**
  * Checks that fetched code loads: the server module and everything it imports
  * are imported once in a separate Node process, so a release that would crash
- * at start is never copied over a working install.
+ * at start never replaces a working install or checkout.
  */
 export function checkLoads(dir) {
   const server = pathToFileURL(path.join(dir, 'src', 'lib', 'server.mjs')).href
@@ -170,7 +206,35 @@ export function checkForUpdate({ dir = installDir, repo = updateRepo } = {}) {
 }
 
 /**
- * Installs the newest release when it is newer than the installed one.
+ * Moves a git checkout to a release whose code passed the checks, or throws.
+ * Only ever a fast-forward: a checkout with its own commits is left as it is,
+ * never merged or rebased. The tag is fetched from the repository the release
+ * was listed in, not from `origin`, which may be a fork that does not have it.
+ *
+ * @param {string} commit the checked commit; merging it by hash means that
+ *   nothing else can come in, even if the tag moved since
+ */
+export function fastForward(dir, tag, repo, commit) {
+  try {
+    git(['fetch', '--quiet', repo, `refs/tags/${tag}`], { cwd: dir })
+    // by default git replaces a file it was told to ignore, and a squash set in
+    // the user's config would change the files without moving the checkout
+    git(['merge', '--ff-only', '--no-squash', '--no-overwrite-ignore', '--quiet', commit], { cwd: dir })
+  } catch (error) {
+    // git looks for conflicts before it writes, so only a stale lock, missing
+    // permissions or a full disk can leave something behind
+    const half = installable(dir).ok ? '' : ' (the checkout is half-updated now: fix that, then run git reset --hard in it)'
+    throw new Error(`could not fast-forward ${dir} to ${tag}: ${gitError(error)}${half}`)
+  }
+  if (git(['rev-parse', 'HEAD'], { cwd: dir }) !== commit) {
+    throw new Error(`${dir} already has ${tag} in its history, although its package.json says ${installedVersion(dir)}`)
+  }
+}
+
+/**
+ * Installs the newest release when it is newer than the installed one: copied
+ * over an install, fast-forwarded in a git checkout. Either way the release is
+ * fetched into a temp directory and checked there first.
  *
  * @param {{ dir?: string, repo?: string, restart?: boolean }} options
  * @returns {{ updated: boolean, from: string|null, to: string|null, reason?: string, restarted?: boolean }}
@@ -186,7 +250,8 @@ export function update({ dir = installDir, repo = updateRepo, restart = false } 
   try {
     const to = checkCandidate(fetched.dir, check.tag)
     checkLoads(fetched.dir)
-    applyCandidate(fetched.dir, dir)
+    if (isCheckout(dir)) fastForward(dir, check.tag, repo, git(['rev-parse', 'HEAD'], { cwd: fetched.dir }))
+    else applyCandidate(fetched.dir, dir)
     return { updated: true, from: check.from, to, restarted: restart ? restartService() : false }
   } finally {
     fetched.cleanup()
@@ -196,9 +261,15 @@ export function update({ dir = installDir, repo = updateRepo, restart = false } 
 const launchdPlist = () => path.join(homedir(), 'Library', 'LaunchAgents', `${LABEL}.plist`)
 const systemdUnit = () => path.join(process.env.XDG_CONFIG_HOME ?? path.join(homedir(), '.config'), 'systemd', 'user', `${LABEL}.service`)
 
-/** Whether `install.sh` set up the background service on this machine. */
-export function hasService() {
-  return existsSync(process.platform === 'darwin' ? launchdPlist() : systemdUnit())
+/**
+ * Whether the background service `install.sh` set up has to be restarted after
+ * an update of `dir`. A git checkout usually sits next to the installed copy
+ * the service runs, and restarting that one would only cut off its sessions, so
+ * for a checkout the service file has to name it.
+ */
+export function hasService(dir = installDir, file = process.platform === 'darwin' ? launchdPlist() : systemdUnit()) {
+  if (!existsSync(file)) return false
+  return !isCheckout(dir) || readFileSync(file, 'utf8').includes(path.join(dir, 'src', 'proxy.mjs'))
 }
 
 /**
@@ -239,8 +310,7 @@ export const releaseState = () => ({ mode: updateMode, checked: null, latest: nu
 /** What to tell the user about a newer release, or null when there is none. */
 export function updateNotice(state, dir = installDir) {
   if (!state?.available) return null
-  const how = installable(dir).ok ? `node ${path.join(dir, 'src', 'update.mjs')}` : 'git pull'
-  return `venice-web ${state.latest} is out (this is ${installedVersion(dir) ?? 'an unknown version'}); update with: ${how}`
+  return `venice-web ${state.latest} is out (this is ${installedVersion(dir) ?? 'an unknown version'}); update with: node ${path.join(dir, 'src', 'update.mjs')}`
 }
 
 /**
@@ -339,16 +409,18 @@ export function installInBackground({ dir = installDir, repo = updateRepo } = {}
  * installed in the background and `restart()` is called; the caller exits once
  * no request is running and the service manager starts the new code. Otherwise
  * (or when installing fails) the new release is reported once per version.
+ *
+ * @returns {(() => Promise<void>)|undefined} the check, for tests; nothing with `off`
  */
-export function watchReleases({ log = warn, restart = () => {}, dir = installDir, repo = updateRepo } = {}) {
-  if (updateMode === 'off') return
+export function watchReleases({ log = warn, restart = () => {}, dir = installDir, repo = updateRepo, mode = updateMode } = {}) {
+  if (mode === 'off') return
   let told = null
   let installing = false
   const run = async () => {
     if (installing) return
     const state = await checkReleases({ repo, dir })
     if (!state?.available) return
-    const auto = updateMode === 'auto' && runningAsService() && installable(dir).ok
+    const auto = mode === 'auto' && runningAsService() && !isCheckout(dir)
     if (auto) {
       installing = true
       const result = await installInBackground({ dir, repo })
@@ -367,4 +439,5 @@ export function watchReleases({ log = warn, restart = () => {}, dir = installDir
   }
   setTimeout(run, NOTICE_FIRST_MS).unref()
   setInterval(run, NOTICE_EVERY_MS).unref()
+  return run
 }

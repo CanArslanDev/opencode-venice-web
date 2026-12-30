@@ -7,7 +7,8 @@
  *   node src/update.mjs --no-restart # install it, leave restarting to you
  *
  * Run it from the install directory (`~/.local/share/opencode-venice-web` by
- * default); a git checkout is updated with `git pull` instead.
+ * default). A git checkout is fast-forwarded to the release, so its history and
+ * branch stay; one with local changes or its own commits is left as it is.
  */
 import path from 'node:path'
 import { log, warn } from './lib/log.mjs'
@@ -23,7 +24,7 @@ function main() {
     return
   }
 
-  const restart = hasService() && !args.includes('--no-restart')
+  const restart = !args.includes('--no-restart') && hasService()
   const result = update({ restart })
   if (!result.updated) {
     log(`not updated: ${result.reason}`)
@@ -31,7 +32,7 @@ function main() {
   }
   log(`updated venice-web ${result.from ?? 'unknown'} -> ${result.to}`)
   if (result.restarted) log('the background service was restarted')
-  else warn('restart the proxy yourself so the new code is loaded')
+  else warn(`a proxy that runs from ${installDir} has to be restarted to load the new code`)
   log(`if the release changed the model list, run: node ${path.join(installDir, 'src', 'sync.mjs')}`)
 }
 
