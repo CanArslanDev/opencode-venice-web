@@ -3,7 +3,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { openaiChunks } from '../src/lib/server.mjs'
-import { JUDGE_PROMPT, LOOKUP_GAVE_UP, countTokens, isRateLimit, promptTokens, toVeniceRequest } from '../src/lib/emulate.mjs'
+import { classicPromptTokens, toClassicRequest } from '../src/lib/classic.mjs'
+import { JUDGE_PROMPT, LOOKUP_GAVE_UP, countTokens, isRateLimit, notCalledNote, promptTokens, toVeniceRequest } from '../src/lib/emulate.mjs'
 
 const READS_32K = 'qwen3-5-35b-a3b'
 const READS_240K = 'deepseek-v4-1-flash-free'
@@ -18,6 +19,13 @@ const docs = (count) =>
   Array.from({ length: count }, (_, i) => tool(`docs_find-${i}`, { key: { type: 'string', description: `schema-${i}: ${'x'.repeat(750)}` } }, ['key']))
 
 const request = (extra = {}) => ({ model: READS_32K, messages: [{ role: 'user', content: 'Look up the code' }], tools: [SHELL, ...docs(32)], ...extra })
+const promptSize = (upstreamRequest) => classicPromptTokens(toClassicRequest(upstreamRequest))
+/** The same request with a conversation that brings its prompt to `tokens` on the classic route. */
+const filled = (tokens, extra) => {
+  const body = request({ messages: [{ role: 'user', content: '' }], ...extra })
+  const room = tokens - promptSize(toVeniceRequest(body).request)
+  return { ...body, messages: [{ role: 'user', content: 'x'.repeat(room * 4) }] }
+}
 const calledBefore = (...names) => names.map((name, i) => ({ role: 'assistant', content: '', tool_calls: [{ id: `c${i}`, type: 'function', function: { name, arguments: '{}' } }] }))
 
 // one reply of each Venice route, holding a text; `end` replaces the event that ends an agent stream
@@ -110,15 +118,23 @@ test('a long purpose is cut, on one line', () => {
   assert.match(prompt, new RegExp(`\\["docs_long","First line y{${100 - 'First line '.length}}"\\]`))
 })
 
-test('recent, demanded and core tools keep their definitions', () => {
-  const messages = [...calledBefore('docs_find-1', 'docs_find-2', 'docs_find-3', 'docs_find-2', 'gone_tool', 'docs_find-4'), { role: 'user', content: 'go on' }]
-  const tools = [...request().tools, tool('read_file', { path: { type: 'string', description: 'core-schema' } })]
-  const { deferred, request: sent } = toVeniceRequest(request({ messages, tools, tool_choice: { type: 'function', function: { name: 'docs_find-9' } } }))
-  for (const i of [2, 3, 4, 9]) assert.match(sent.systemPrompt.instructions, new RegExp(`schema-${i}:`))
-  // the fourth most recent one is left out again
-  assert.equal(deferred.has('docs_find-1'), true)
-  assert.equal(deferred.size, 32 - 4)
+test('demanded, core and in-use tools keep their definitions', () => {
+  const huge = tool('docs_huge', { key: { type: 'string', description: `huge: ${'x'.repeat(10_000)}` } })
+  const tools = [...request().tools, tool('read_file', { path: { type: 'string', description: 'core-schema' } }), huge]
+  const after = (...names) =>
+    toVeniceRequest(request({ messages: [...calledBefore(...names), { role: 'user', content: 'go on' }], tools, tool_choice: { type: 'function', function: { name: 'docs_find-20' } } }))
+  const used = Array.from({ length: 10 }, (_, i) => `docs_find-${i}`)
+
+  // the newest ones, until they have taken a twentieth of 32,000 tokens: seven of about 230
+  const { deferred, request: sent } = after('docs_find-9', 'gone_tool', ...used)
+  for (const i of [3, 4, 5, 6, 7, 8, 9, 20]) assert.match(sent.systemPrompt.instructions, new RegExp(`schema-${i}:`))
+  for (const i of [0, 1, 2, 10]) assert.equal(deferred.has(`docs_find-${i}`), true, String(i))
   assert.match(sent.systemPrompt.instructions, /core-schema/)
+
+  // the one called last stays whatever its size, and leaves no room for another
+  const large = after(...used, 'docs_huge')
+  assert.match(large.request.systemPrompt.instructions, /huge: x/)
+  assert.equal(large.deferred.has('docs_find-9'), true)
 })
 
 test('a client with its own mcp_describe keeps it, and nothing is left out', async () => {
@@ -156,21 +172,52 @@ test('definitions stay in every later attempt of the turn', async () => {
   }
 })
 
-test('a guessed call gets the definition first, unless it is right as it is', async () => {
-  for (const args of [{}, { guess: 1 }, { key: 'test', guess: 1 }]) {
-    const { sent, reminders, calls } = await answer(request(), [calling(find(5, args)), calling(find(5))])
+test('a call runs only when the model has the definition in front of it, however right it looks', async () => {
+  // the names of the last one are right, but only the definition says what they mean
+  for (const args of [{}, { guess: 1 }, { key: 'test', guess: 1 }, { key: 'guess' }]) {
+    const { sent, reminders, calls } = await answer(request(), [calling(find(5, args), ls), calling(find(5), ls)])
     assert.equal(sent.length, 1, JSON.stringify(args))
     assert.match(reminders[0], /schema-5:/)
-    assert.deepEqual(calls, [find(5)])
+    assert.deepEqual(calls, [find(5), ls])
   }
-  const right = await answer(request(), [calling(find(5), ls)])
-  assert.equal(right.sent.length, 0)
-  assert.deepEqual(right.calls, [find(5), ls])
-  // nothing is required here, so only the definition tells the model what it can ask for
-  const tools = [...request().tools, tool('docs_all', { filter: { type: 'string' } }), tool('docs_ping')]
-  const [optional, plain] = ['docs_all', 'docs_ping'].map((name) => ({ name, arguments: {} }))
-  assert.equal((await answer(request({ tools }), [calling(optional), calling({ ...optional, arguments: { filter: 'a' } })])).sent.length, 1)
-  assert.equal((await answer(request({ tools }), [calling(plain)])).sent.length, 0)
+  // a tool without arguments too: the list cuts its description
+  const wipe = tool('docs_wipe')
+  wipe.function.description = `Clear the index. ${'It cannot be undone. '.repeat(10)}`
+  const wiped = await answer(request({ tools: [...request().tools, wipe] }), [calling({ name: 'docs_wipe', arguments: {} })])
+  assert.match(wiped.reminders[0], /(It cannot be undone\. ){10}/)
+  assert.deepEqual(wiped.calls, [{ name: 'docs_wipe', arguments: {} }])
+})
+
+test('a tool in use is called again without another round', async () => {
+  const used = Array.from({ length: 10 }, (_, i) => `docs_find-${i}`)
+  const messages = [...calledBefore(...used), { role: 'user', content: 'go on' }]
+  const again = await answer(request({ messages }), [calling(find(9), find(4))])
+  assert.equal(again.sent.length, 0)
+  assert.deepEqual(again.calls, [find(9), find(4)])
+  // the first one has left the list since
+  const older = await answer(request({ messages }), [calling(find(0))])
+  assert.equal(older.sent.length, 1)
+  assert.match(older.reminders[0], /schema-0:/)
+  assert.deepEqual(older.calls, [find(0)])
+})
+
+test('a text next to a call that has not run is not the answer, whatever its status says', async () => {
+  // after a tool result the judge would let it end the turn
+  const messages = [request().messages[0], ...calledBefore('shell'), { role: 'tool', tool_call_id: 'c0', content: '42' }]
+  const { sent, calls, content } = await answer(request({ messages }), [calling(find(1)), calling(find(2)), { content: 'Filed it.', status: 'done', tool_calls: [find(3)] }, calling(find(2))])
+  assert.equal(sent.length, 3)
+  assert.deepEqual(calls, [find(2)])
+  assert.equal(content, '')
+})
+
+test('a call that only needs a definition is kept after a hidden Venice step', async () => {
+  const body = request({ model: READS_240K })
+  const mapping = { ...toVeniceRequest(body, { window: 34000 }), route: 'agent' }
+  // one that names no tool, so the reply goes on
+  const step = events({ type: 'response.output_item.added', output_index: 1, item: { type: 'veniceai:tool_call_generation', id: 'step' } })
+  const { reminders, calls } = await answer(body, [{ stream: step + upstream.agent(JSON.stringify(calling(find(5)))) }, calling(find(5))], 'agent', mapping)
+  assert.match(reminders[0], /schema-5:/)
+  assert.deepEqual(calls, [find(5)])
 })
 
 test('any number of definitions can be asked for at once, in any shape', async () => {
@@ -203,6 +250,36 @@ test('calls held back for a definition are not lost when asking again fails or b
   // the same inside a retry, whose reply is held back
   const { calls } = await answer(request(), ['Let me think about that.', waiting, 500])
   assert.deepEqual(calls, [ls])
+})
+
+test('a call never runs without its definition, also when that cannot be handed out', async () => {
+  await assert.rejects(answer(request(), [calling(find(5)), 429]), (error) => isRateLimit(error.message))
+  // a useless reply is retried, with the definition still in the prompt
+  const retried = await answer(request(), [calling(find(5)), '', calling(find(5))])
+  assert.match(JSON.stringify(retried.sent[1].messages), /schema-5:/)
+  assert.deepEqual(retried.calls, [find(5)])
+  // a third round
+  const third = await answer(request(), [calling(find(1)), calling(find(2)), calling(find(3)), calling(find(2))])
+  assert.match(third.reminders[2], /docs_find-3: no more definitions can be loaded now/)
+  assert.deepEqual(third.calls, [find(2)])
+})
+
+test('a call that is left out next to others is named in the reply', async () => {
+  const filing = { content: 'Filing it now.', status: 'continue', tool_calls: [find(5), ls] }
+  const named = `Filing it now.\n\n${notCalledNote(['docs_find-5'])}`
+  for (const next of [500, new Error('fetch failed'), 'I am not sure.']) {
+    const { calls, content } = await answer(request(), [filing, next])
+    assert.deepEqual(calls, [ls], String(next))
+    assert.equal(content, named)
+  }
+  const third = await answer(request(), [calling(find(1)), calling(find(2)), filing])
+  assert.deepEqual(third.calls, [ls])
+  assert.equal(third.content, named)
+  // nothing is missing when both run, or when the model only asked
+  assert.equal((await answer(request(), [filing, filing])).content, 'Filing it now.')
+  assert.equal((await answer(request(), [calling(describe('docs_find-5'), ls), 500])).content, '')
+  // it goes into the history, like LOOKUP_GAVE_UP
+  assert.doesNotMatch(named, /not found|down|broken|unavailable/i)
 })
 
 test('an invalid call held back for a definition goes through the usual retries', async () => {
@@ -308,16 +385,39 @@ test('an answer given after a refused lookup is kept', async () => {
   assert.equal(finish, 'stop')
 })
 
-test('definitions that no longer fit the classic route are refused without failing the turn', async () => {
-  const messages = [{ role: 'user', content: 'word '.repeat(25_000) }]
-  const { sent, reminders, calls } = await answer(request({ messages }), [calling(describe('docs_find-5')), calling(find(5))])
+test('in a full context the list of the other tools makes room for a definition', async () => {
+  // just under what the model reads, and past it already; called in the first reply, or only in a retry
+  for (const tokens of [31_900, 34_000]) {
+    for (const first of [[], ['Let me think about that.']]) {
+      const { sent, calls } = await answer(filled(tokens), [...first, calling(find(5)), calling(find(5, {})), calling(find(5))])
+      const later = sent.slice(first.length)
+      assert.equal(later.length, 2)
+      for (const next of later) {
+        assert.match(JSON.stringify(next.messages), /schema-5:/)
+        assert.match(next.systemPrompt.instructions, /"name":"shell"/)
+        assert.doesNotMatch(next.systemPrompt.instructions, /More tools|docs_find/)
+      }
+      // no longer than the request before it, so nothing more of the conversation is lost
+      const before = first.length ? promptSize(sent[0]) : tokens
+      assert.ok(promptSize(later[0]) <= Math.max(32_000, before), String(tokens))
+      assert.deepEqual(calls, [find(5)])
+    }
+  }
+  // with room to spare the list stays
+  const { sent } = await answer(filled(20_000), [calling(find(5)), calling(find(5))])
+  assert.match(sent[0].systemPrompt.instructions, /More tools/)
+})
+
+test('definitions that do not fit even so are refused without failing the turn', async () => {
+  const all = Array.from({ length: 32 }, (_, i) => `docs_find-${i}`)
+  const { sent, reminders, calls } = await answer(filled(31_900), [calling(describe(...all)), calling(ls)])
   assert.equal(sent.length, 1)
-  assert.match(reminders[0], /do not fit in what is left of the context/)
-  assert.deepEqual(calls, [find(5)])
+  assert.match(reminders[0], /docs_find-31: the definition does not fit in what is left of the context/)
+  assert.deepEqual(calls, [ls])
   // an agent model reads far less on the classic route than its own window says
-  const body = request({ model: READS_240K, messages: [{ role: 'user', content: 'word '.repeat(27_000) }] })
-  const moved = { ...toVeniceRequest(body, { window: 34000 }), window: 240000, route: 'classic' }
-  assert.match((await answer(body, [calling(describe('docs_find-5')), calling(find(5))], 'classic', moved)).reminders[0], /do not fit/)
+  const body = filled(33_900, { model: READS_240K, tools: [SHELL, ...docs(300)] })
+  const moved = { ...toVeniceRequest(body, { window: 34_000 }), window: 240_000, route: 'classic' }
+  assert.match((await answer(body, [calling(describe(...all)), calling(ls)], 'classic', moved)).reminders[0], /does not fit/)
 })
 
 test('the log shows the arguments of the calls that go to the client', async (t) => {

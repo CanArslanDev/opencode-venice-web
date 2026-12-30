@@ -161,14 +161,15 @@ export function serverLoopMessage() {
  * "Tool not found" and offers nothing the client can execute. Such a reply is
  * the model reacting to errors the client never saw ("the tool layer is down"),
  * so it is retried, never forwarded. A reply that recovered with valid tool
- * calls is kept.
+ * calls, or with ones that only need a definition first, is kept.
  *
- * @param {{ tool_calls: unknown[]|null, problems?: string[] }} message parsed reply
+ * @param {{ tool_calls: unknown[]|null, lookups?: string[]|null, problems?: string[] }} message parsed reply
  * @param {{ steps: Set<string>, nativeTools: Set<string> }} collected stream state
  */
 export function writtenAfterNativeCall(message, collected) {
   const sawNative = (collected?.steps?.size ?? 0) > 0 || (collected?.nativeTools?.size ?? 0) > 0
-  return sawNative && (!message.tool_calls || (message.problems?.length ?? 0) > 0)
+  const offersCalls = !!message.tool_calls || !!message.lookups?.length
+  return sawNative && (!offersCalls || (message.problems?.length ?? 0) > 0)
 }
 
 /**
@@ -449,23 +450,25 @@ const WRAPPER_TOOLS = new Set(['execute', 'search'])
  */
 const DESCRIBE = 'mcp_describe'
 
-/** How many recently called tools keep their definition in the prompt. */
-const RECENT_TOOLS = 3
+/** What share of the window the definitions of tools in use take in a shortened list. */
+const IN_USE_SHARE = 1 / 20
 
 /**
  * The tool list as it goes into the system prompt.
  *
  * MCP servers can bring dozens of tools, and the list counts against what the
  * model reads (`window`, in tokens). Past a fifth of that, MCP tools are listed
- * by name and purpose only, and the model asks for a definition when it needs
- * one (`DESCRIBE`). Asking costs a whole generation, so the list stays complete
- * when leaving definitions out would shorten it by less than a quarter.
+ * by name and purpose only, and the model gets a definition when it asks for it
+ * (`DESCRIBE`) or calls the tool (`takeLookups()`). That costs a whole
+ * generation, so the list stays complete when leaving definitions out would
+ * shorten it by less than a quarter.
  *
  * Nothing in a request says which tools come from MCP. OpenCode names them
  * `<server>_<tool>`, so a name with an underscore counts as one, except the
  * names other agents use for their file and shell tools (`TOOL_ALIASES`).
  *
- * @returns {{ text: string, deferred?: Map<string, object> }} `deferred`: the definitions left out, by name
+ * @returns {{ text: string, deferred?: Map<string, object>, index?: string }}
+ *   `deferred`: the definitions left out, by name; `index`: the part of `text` that lists those tools
  */
 function toolCatalogue(tools, messages, choice, window) {
   const functions = tools.map((tool) => tool.function)
@@ -478,69 +481,77 @@ function toolCatalogue(tools, messages, choice, window) {
     const name = String(fn.name)
     if (name.includes('_') && name !== choice && !Object.hasOwn(TOOL_ALIASES, name)) deferred.set(name, fn)
   }
-  // newest first: a tool in use is likely to be called again
+  // a tool in use is likely to be called again, so the definitions of those
+  // called last stay, newest first, until they have taken their share
   const called = messages.flatMap((message) => (message.role === 'assistant' && Array.isArray(message.tool_calls) ? message.tool_calls : []))
-  const recent = new Set(called.map((call) => call?.function?.name).filter((name) => deferred.has(name)).reverse())
-  for (const name of [...recent].slice(0, RECENT_TOOLS)) deferred.delete(name)
+  const inUse = new Set(called.map((call) => call?.function?.name).filter((name) => deferred.has(name)).reverse())
+  let taken = 0
+  for (const name of inUse) {
+    if (taken >= window * IN_USE_SHARE) break
+    taken += countTokens(JSON.stringify(deferred.get(name)))
+    deferred.delete(name)
+  }
 
   const ready = functions.filter((fn) => !deferred.has(String(fn.name)))
-  const index = [...deferred].map(([name, fn]) => [name, String(fn.description ?? '').replace(/\s+/g, ' ').slice(0, 100)])
-  const text = `${JSON.stringify(ready)}
-More tools [exact name, purpose]: ${JSON.stringify(index)}
+  const others = [...deferred].map(([name, fn]) => [name, String(fn.description ?? '').replace(/\s+/g, ' ').slice(0, 100)])
+  const index = `
+More tools [exact name, purpose]: ${JSON.stringify(others)}
 To see their arguments, use {"name":"${DESCRIBE}","arguments":{"names":["exact name"]}} in tool_calls first. Then call the actual tools directly by their exact names.`
-  return text.length <= full.length * 0.75 ? { text, deferred } : { text: full }
+  const text = JSON.stringify(ready) + index
+  return text.length <= full.length * 0.75 ? { text, deferred, index } : { text: full }
 }
 
 /**
- * Takes the `mcp_describe` calls out of a parsed reply, so that nothing after
- * this can pass one on to the client, and returns the names they ask for, or
- * null when there is nothing to look up. The names count wherever they stand in
- * the arguments, and the tool's own name in any spelling (`MCP_Describe`,
- * `functions.mcp_describe`) that is not a tool of the client.
+ * The request without the list of tools that are named only (`index` of
+ * `toolCatalogue()`), which makes room for the definitions of some of them.
+ */
+export function withoutToolIndex(request, index) {
+  const instructions = request.systemPrompt.instructions.replace(index, '')
+  return { ...request, systemPrompt: { ...request.systemPrompt, instructions } }
+}
+
+/**
+ * Takes the calls out of a parsed reply that need a definition first, and
+ * returns the names of the tools, or null when there is nothing to look up:
  *
- * @param {Map<string, object>} schemas every tool of the request
+ * - `mcp_describe`, so that nothing after this can pass it on to the client.
+ *   The names count wherever they stand in the arguments, and the tool's own
+ *   name in any spelling (`MCP_Describe`, `functions.mcp_describe`) that is not
+ *   a tool of the client.
+ * - a call to a tool whose definition the model does not have in front of it.
+ *   Most models guess instead of asking (docs/PROTOCOL.md §4), and a guess with
+ *   the right argument names can still be wrong: `amount: 5` where the
+ *   definition says cents. `message.heldBack` names these tools.
+ *
+ * @param {{ toolSchemas: Map<string, object>, deferred: Map<string, object> }} mapping see `toVeniceRequest()`
+ * @param {Set<string>} loaded names whose definition the model has been given since
  */
-export function takeLookups(message, schemas) {
-  const isLookup = ({ function: { name } }) => !schemas.has(name) && name.toLowerCase().replace(/[^a-z]/g, '').endsWith('mcpdescribe')
-  if (!message.tool_calls?.some(isLookup)) return null
-  const asked = message.tool_calls.filter(isLookup).flatMap((call) => Object.values(Object(safeJson(call.function.arguments))).flat())
-  const calls = message.tool_calls.filter((call) => !isLookup(call))
+export function takeLookups(message, { toolSchemas, deferred }, loaded) {
+  const asks = ({ function: { name } }) => !toolSchemas.has(name) && name.toLowerCase().replace(/[^a-z]/g, '').endsWith('mcpdescribe')
+  const guesses = ({ function: { name } }) => deferred.has(name) && !loaded.has(name)
+  const all = message.tool_calls ?? []
+  const asked = all.filter(asks).flatMap((call) => Object.values(Object(safeJson(call.function.arguments))).flat())
+  message.heldBack = all.filter(guesses).map((call) => call.function.name)
+  const calls = all.filter((call) => !asks(call) && !guesses(call))
+  if (calls.length === all.length) return null
   message.tool_calls = calls.length ? calls : null
+  // the model means to go on, whatever status it gave a reply with a call in it
+  if (message.heldBack.length) message.status = 'continue'
   // a finished answer or a question to the user needs no definitions
-  const answered = !calls.length && message.content.trim() && ['done', 'ask'].includes(message.status)
-  return answered ? null : asked
+  else if (!calls.length && message.content.trim() && ['done', 'ask'].includes(message.status)) return null
+  return [...asked, ...message.heldBack]
 }
 
 /**
- * Whether a call to a tool the model has not seen the definition of can run as
- * it is: every argument exists and no required one is missing. A call without
- * arguments to a tool that takes some does not count, the model may not know
- * about them.
- */
-function fitsDefinition(call, fn) {
-  const args = safeJson(call.function.arguments)
-  const known = Object.keys(fn.parameters?.properties ?? {})
-  const required = Array.isArray(fn.parameters?.required) ? fn.parameters.required : []
-  if (!isPlainObject(args) || required.some((key) => !(key in args))) return false
-  const given = Object.keys(args)
-  return given.every((key) => known.includes(key)) && (given.length > 0 || known.length === 0)
-}
-
-/**
- * The definitions a reply needs before its calls can run: those it asked for
- * (`message.lookups`) and those of tools it called without having seen them,
- * unless the call is right anyway (it often is for a tool from the history).
- * None of its calls has run yet, so the reminder asks for all of them again.
+ * The definitions a reply needs (`message.lookups`) and has not been given yet.
+ * None of its calls has run, so the reminder asks for all of them again.
  *
  * @param {Map<string, object>|undefined} deferred definitions left out of the prompt
  * @param {Set<string>} loaded names whose definition the model has been given since
  * @returns {{ names: string[], reminder: string }|null}
  */
 export function schemaLookup(message, deferred, loaded) {
-  if (!deferred) return null
-  const unseen = (name) => deferred.has(name) && !loaded.has(name)
-  const guessed = (message.tool_calls ?? []).filter((call) => unseen(call.function.name) && !fitsDefinition(call, deferred.get(call.function.name)))
-  const names = [...new Set([...(message.lookups ?? []).filter(unseen), ...guessed.map((call) => call.function.name)])]
+  const names = [...new Set(message.lookups ?? [])].filter((name) => deferred.has(name) && !loaded.has(name))
   if (!names.length) return null
   const definitions = JSON.stringify(names.map((name) => deferred.get(name)))
   return {
@@ -550,32 +561,38 @@ export function schemaLookup(message, deferred, loaded) {
 }
 
 /**
- * Turns a reply that asked for definitions, gets none and says nothing else
- * into one to retry, with the reason. Without it the model would be told that
- * its reply was empty. A reply that also calls real tools goes on with those,
- * and a text without a status is judged like any other answer.
+ * Turns a reply that needed definitions, gets none and says nothing else into
+ * one to retry, with the reason. Without it the model would be told that its
+ * reply was empty. A reply with other calls goes on with those, and a text
+ * without a status is judged like any other answer.
  *
  * @param {Map<string, object>} schemas every tool of the request
- * @param {string} [reason] why known definitions are not sent
+ * @param {string} [refused] which known definitions are not sent, and why
  */
-export function refuseLookups(message, schemas, reason) {
+export function refuseLookups(message, schemas, refused) {
   if (!message.lookups || message.tool_calls) return
   if (message.content.trim() && message.status !== 'continue') return
   const unknown = message.lookups.filter((name) => !schemas.has(name))
-  let why = reason ?? 'you already have those definitions, call the tool itself'
-  if (unknown.length) why = `there is no tool named ${unknown.map((name) => JSON.stringify(name)).join(', ')}`
-  else if (!message.lookups.length) why = 'put the exact tool names in "names"'
+  let problem = refused ?? `${DESCRIBE}: you already have those definitions, call the tool itself`
+  if (unknown.length) problem = `${DESCRIBE}: there is no tool named ${unknown.map((name) => JSON.stringify(name)).join(', ')}`
+  else if (!message.lookups.length) problem = `${DESCRIBE}: put the exact tool names in "names"`
   message.content = ''
-  message.problems = [`${DESCRIBE}: ${why}`]
+  message.problems = [problem]
 }
 
 /**
- * Shown when every attempt of a turn only asked for definitions. Like
+ * Shown when no attempt of a turn got past a missing definition. Like
  * `NATIVE_LOOP_GAVE_UP` it lands in the history, so it must not say that the
  * tools are broken.
  */
 export const LOOKUP_GAVE_UP =
-  '(venice-web proxy: the model kept asking for tool definitions this turn instead of calling a tool. Your tools work. Send "continue" to try again.)'
+  '(venice-web proxy: this turn ended before the model had the tool definitions it needs. Your tools work. Send "continue" to try again.)'
+
+/**
+ * Added to a reply whose other calls go out without these. Neither the user nor
+ * the model would see it otherwise, and the model would take them for done.
+ */
+export const notCalledNote = (names) => `(venice-web proxy: not called yet: ${[...new Set(names)].join(', ')}. Send that again if it is still needed.)`
 
 /** Image types taken from a data URL. The proxy fetches nothing, so remote URLs stay text. */
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
@@ -687,11 +704,12 @@ function safeJson(value) {
 /**
  * Builds the upstream request.
  *
- * `deferred` holds the tool definitions the prompt leaves out, if any, and
- * `toolTokens` what the tool list in the prompt comes to (`toolCatalogue()`).
+ * `deferred` holds the tool definitions the prompt leaves out, if any,
+ * `toolIndex` the text that lists those tools instead, and `toolTokens` what
+ * the tool list in the prompt comes to (`toolCatalogue()`).
  *
  * @param {{ window?: number }} options how much of a prompt the model reads on its route, in tokens; the static table's value when left out
- * @returns {{ request: object, toolNames: Set<string>, toolSchemas: Map<string, object>, window: number, deferred?: Map<string, object>, toolTokens: number, emulatedTools: boolean, images: {mediaId: string, mimeType: string, data: Buffer}[] }}
+ * @returns {{ request: object, toolNames: Set<string>, toolSchemas: Map<string, object>, window: number, deferred?: Map<string, object>, toolIndex?: string, toolTokens: number, emulatedTools: boolean, images: {mediaId: string, mimeType: string, data: Buffer}[] }}
  */
 export function toVeniceRequest(body, { window } = {}) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new RequestError('the request body must be a JSON object')
@@ -813,6 +831,7 @@ export function toVeniceRequest(body, { window } = {}) {
     toolNames: names,
     window,
     deferred: catalogue.deferred,
+    toolIndex: catalogue.index,
     toolTokens: tools.length ? countTokens(catalogue.text) : 0,
     toolSchemas: new Map(tools.map((tool) => [tool.function.name, tool.function.parameters ?? {}])),
     emulatedTools: tools.length > 0,

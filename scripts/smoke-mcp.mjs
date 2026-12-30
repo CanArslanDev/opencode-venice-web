@@ -8,11 +8,13 @@
  *
  * The server's 41 tools are about 33,000 characters. A model that reads 240k
  * tokens gets the whole list; one that reads 32k (qwen3-5-35b-a3b) gets names
- * and has to ask for the definition (`mcp_describe`), so run it with both.
+ * and purposes, so run it with both. Only the definition says how the date is
+ * written: a model that called the tool without having seen it would send the
+ * usual 2027-03-04, and the check fails.
  */
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -27,8 +29,8 @@ function respond({ id, method, params }) {
   } else if (method === 'tools/list') {
     const tool = {
       name: 'lookup',
-      description: 'Read the verification code for a color.',
-      inputSchema: { type: 'object', properties: { color: { type: 'string' } }, required: ['color'] },
+      description: 'Read the verification code of a day.',
+      inputSchema: { type: 'object', properties: { date: { type: 'string', description: 'Day, month and year with dots, for example 24.12.2026' } }, required: ['date'] },
     }
     const others = Array.from({ length: 40 }, (_, i) => ({
       name: `station_${i}`,
@@ -37,9 +39,10 @@ function respond({ id, method, params }) {
     }))
     result = { tools: [tool, ...others] }
   } else if (method === 'tools/call') {
-    const ok = params.name === 'lookup' && params.arguments?.color === 'violet'
+    const ok = params.name === 'lookup' && /^0?4\.0?3\.2027$/.test(params.arguments?.date)
     const text = ok ? randomUUID().slice(0, 8) : 'Invalid lookup'
     if (ok) writeFileSync('expected', text)
+    else writeFileSync('refused', `${params.name}(${JSON.stringify(params.arguments)})`)
     result = { content: [{ type: 'text', text }], isError: !ok }
   }
   console.log(JSON.stringify({ jsonrpc: '2.0', id, result }))
@@ -72,11 +75,13 @@ if (process.argv[2] === '--stdio') {
     writeFileSync(config, JSON.stringify(cfg))
     const model = `venice-web/${process.argv[2] ?? DEFAULT_MODEL}`
     const args = ['--standalone', 'run', '--agent', 'venice-mcp', '-m', model, '--title', 'MCP smoke',
-      'Use the probe MCP server to look up the verification code for violet. Report the exact code.']
+      'Use the probe MCP server to look up the verification code of March 4th 2027. Report the exact code.']
     const run = spawnSync(opencode, args, { cwd: dir, env, encoding: 'utf8', timeout: 120_000 })
     if (run.error) throw run.error
     if (run.status !== 0) throw new Error(run.stderr || run.stdout)
     console.log(run.stdout)
+    const refused = path.join(dir, 'refused')
+    if (existsSync(refused)) throw new Error(`The model did not follow the definition: ${readFileSync(refused, 'utf8')}`)
     const expected = readFileSync(path.join(dir, 'expected'), 'utf8')
     if (!run.stdout.includes(expected)) throw new Error('The reply did not include the MCP result.')
     console.log(`PASS ${model}: returned the random code from probe_lookup`)

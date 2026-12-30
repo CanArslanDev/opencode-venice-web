@@ -81,7 +81,7 @@ It is an ordinary agent without Code Mode: OpenCode lists the MCP tools directly
 
 **One server at a time.** Set `"codemode": false` on a server under `mcp` in `opencode.json`. OpenCode 2 then lists the tools of that server directly, for every agent and every model.
 
-If a tool does not show up, check the server in `/mcps` and run `/reload` after changing the config. Names, descriptions and results of MCP tools go to Venice like the rest of the conversation. A long tool list would leave little room for the conversation on models that read about 32k tokens, so there the proxy sends MCP tools by name and purpose only, and the model asks for the definitions it needs ([docs/PROTOCOL.md](docs/PROTOCOL.md) §4).
+If a tool does not show up, check the server in `/mcps` and run `/reload` after changing the config. Names, descriptions and results of MCP tools go to Venice like the rest of the conversation. A long tool list would leave little room for the conversation on models that read about 32k tokens, so there the proxy sends MCP tools by name and purpose only, and the model gets the definition of a tool before its first call to it runs ([docs/PROTOCOL.md](docs/PROTOCOL.md) §4).
 
 ### Updating
 
