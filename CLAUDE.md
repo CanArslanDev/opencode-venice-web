@@ -24,7 +24,7 @@ src/lib/imagegen.mjs          image generation/editing: agent instructions, imag
 src/lib/emulate.mjs           tool-call emulation: prompt, envelope parser, SSE reader, translation, retry heuristics
 src/lib/server.mjs            routing + live chunk translation (reasoning, keepalive) + retry logic
 src/lib/cookies.mjs           browser cookie reading: Chromium decryption (macOS Keychain / Linux secret-tool), plain Firefox cookies
-src/lib/update.mjs            update: newest release tag, candidate checks (project, version, loads), file copy, service restart; daily release watch, automatic install, idle gate
+src/lib/update.mjs            update: newest release tag, candidate checks (project, version, loads), file copy or checkout fast-forward, service restart; daily release watch, automatic install, idle gate
 src/update.mjs                update CLI (--check, --no-restart)
 src/lib/lenient-json.mjs      structural JSON reader for broken envelopes (pure)
 src/lib/sanitize.mjs          NUL byte scrubbing + lenient JSON control character repair
@@ -39,7 +39,7 @@ test/classic.test.mjs         classic route: request conversion, stream reader, 
 test/sync.test.mjs            sync: which proxy address is written or kept (runs the script on a temp config)
 test/catalogue.test.mjs       live catalogue: parsing, refusals, route moves, /v1/models, sync against a fake proxy
 test/cookies.test.mjs         Firefox profile discovery and cookie reading on a temp HOME
-test/update.test.mjs          update: release tag choice, candidate checks, git checkouts refused, install into a temp dir
+test/update.test.mjs          update: release tag choice, candidate checks, git checkouts (moved, refused, never by the daily check), install into a temp dir
 test/tokens.test.mjs          prompt token estimate: images by pixel size, never base64 as text
 test/images.test.mjs          image input: data URLs, which images are sent, placement, multipart encoding
 test/server-loop.test.mjs     Venice tool-loop detection in collectStream (fake SSE)
@@ -67,7 +67,7 @@ VENICE_WEB_DUMP=/tmp/req.json node src/proxy.mjs
 ## Invariants
 
 1. **Zero runtime dependencies.** `node_modules` must stay empty; `package.json` has no `dependencies`. The system `curl` binary is the transport for the inference host; that is a system tool, not a package. No headless browser.
-2. **Only two hosts** may be contacted through `veneziaFetch`: `clerk.venice.ai` and `outerface.venice.ai` (`assertDestination`). The one exception is `fetchWalletIdentity()`, which reads `venice.ai/api/auth/session` directly — login runs before a session file exists. Outside `veneziaFetch`, the release watch (`src/lib/update.mjs`) runs `git ls-remote`/`git clone` against `updateRepo` on GitHub; nothing else leaves the machine.
+2. **Only two hosts** may be contacted through `veneziaFetch`: `clerk.venice.ai` and `outerface.venice.ai` (`assertDestination`). The one exception is `fetchWalletIdentity()`, which reads `venice.ai/api/auth/session` directly — login runs before a session file exists. Outside `veneziaFetch`, the release watch (`src/lib/update.mjs`) runs `git ls-remote`/`git clone`/`git fetch` against `updateRepo` on GitHub; nothing else leaves the machine.
 3. **Only the session cookie(s)** (`__client`, or `__venice-auth.session-token` for wallet sign-in) are sent upstream, never `cf_clearance`.
 4. **English** everywhere in code, logs, docs, commit messages.
 5. **Node 22+**, ESM, no build step, no TypeScript.
