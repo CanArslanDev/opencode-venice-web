@@ -79,7 +79,10 @@ test('sync adds the MCP agent only where OpenCode 2 is installed', () => {
   for (const installed of [{ opencode: TWO }, { opencode: ONE, opencode2: TWO }]) {
     const { written, output } = trySync({ agent: { mine: { mode: 'subagent' } } }, [], { installed })
     assert.deepEqual(Object.keys(written.agent), ['mine', 'venice-mcp'])
-    assert.equal(written.agent['venice-mcp'].permission.execute, 'deny')
+    const rules = written.agent['venice-mcp'].permission
+    assert.deepEqual(Object.keys(rules), ['execute', 'automation_*', 'generate_*', 'opencode_*', 'classify'])
+    // anything but a denial would win over a global deny of the user
+    assert.deepEqual([...new Set(Object.values(rules))], ['deny'])
     assert.match(output, /added the "venice-mcp" agent/)
   }
 })

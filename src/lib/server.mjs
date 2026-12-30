@@ -287,7 +287,7 @@ function sendChat(request, mapping, signal) {
  * failure (network, timeout, an unreadable verdict) returns `null`, which keeps
  * the reply: the judge can only add a retry, never block an answer.
  */
-async function askJudge(body, message, signal) {
+async function askJudge(body, message, signal, send) {
   const model = judgeModel || body.model
   if (refusal(model, liveCatalogue())) {
     warn(`  ~ judge: ${model} is not free on Venice any more, keeping the reply`)
@@ -296,7 +296,7 @@ async function askJudge(body, message, signal) {
   const timeout = AbortSignal.timeout(judgeTimeoutMs)
   try {
     const route = routeOf(model, liveCatalogue(), chatRouteOverride)
-    const response = await sendChat(
+    const response = await send(
       buildJudgeRequest(body, message, model),
       { route, images: [] },
       signal ? AbortSignal.any([signal, timeout]) : timeout,
@@ -405,7 +405,7 @@ export async function* openaiChunks(body, mapping, upstreamBody, signal, { send 
         return serverLoopMessage()
       }
       const parsed = parseToolReply(text)
-      if (mapping.deferred) parsed.lookups = takeLookups(parsed)
+      if (mapping.deferred) parsed.lookups = takeLookups(parsed, mapping.toolSchemas)
       for (const rename of inspectCalls(parsed, mapping.toolSchemas)) log(`  ~ tool name ${rename}`)
       if (writtenAfterNativeCall(parsed, collected)) {
         log(`  ~ answer written after ${collected.steps.size} venice step(s) of "Tool not found" (native calls: ${[...collected.nativeTools].join(', ')}), discarding it`)
@@ -423,33 +423,47 @@ export async function* openaiChunks(body, mapping, upstreamBody, signal, { send 
     const classicLimit = MODELS[body.model].classicWindow ?? mapping.window
     const fits = (request, target) => target.route !== 'classic' || classicPromptTokens(toClassicRequest(request)) <= classicLimit
 
-    /** Reads one upstream reply; when it needs definitions, sends them and reads the reply to that. */
+    /**
+     * Reads one upstream reply. When it needs definitions, asks again with them
+     * and reads the reply to that. The calls to real tools in a reply that was
+     * held back for this still count when asking again fails or brings nothing
+     * better, so a lookup can cost time but never a call.
+     */
     async function* read(stream, target, request) {
-      for (;;) {
-        const collected = yield* collectStream(stream, target, chunk, { stopServerLoop: true })
-        const parsed = parse(collected.text, collected)
-        const lookup = schemaLookup(parsed, mapping.deferred, loaded)
-        const next = lookup && withRetryReminder(request, lookup.reminder)
-        let refused
-        if (lookup && lookups >= MAX_LOOKUPS) refused = 'no more definitions can be loaded now, call one of the tools you have'
-        else if (lookup && !fits(next, target)) refused = 'those definitions do not fit in what is left of the context, ask for fewer'
-        if (!lookup || refused) {
-          refuseLookups(parsed, mapping.toolSchemas, refused)
-          return { state: collected, message: parsed }
+      let held = null
+      try {
+        for (;;) {
+          const collected = yield* collectStream(stream, target, chunk, { stopServerLoop: true })
+          const parsed = parse(collected.text, collected)
+          const heldIsBetter = () => !!held && (!collected.terminal || preferAnswer(held.message, parsed))
+          const lookup = schemaLookup(parsed, mapping.deferred, loaded)
+          const next = lookup && withRetryReminder(request, lookup.reminder)
+          let refused
+          if (lookup && lookups >= MAX_LOOKUPS) refused = 'no more definitions can be loaded now, call one of the tools you have'
+          else if (lookup && !fits(next, target)) refused = 'those definitions do not fit in what is left of the context, ask for fewer'
+          if (!lookup || refused) {
+            refuseLookups(parsed, mapping.toolSchemas, refused)
+            return heldIsBetter() ? held : { state: collected, message: parsed }
+          }
+          if (parsed.tool_calls && !heldIsBetter()) held = { state: collected, message: parsed }
+          lookups++
+          log(`  ~ loading tool definitions: ${lookup.names.join(', ')}`)
+          const response = await send(next, target, signal)
+          if (!response.ok) {
+            await response.body?.cancel()
+            // isRateLimit() looks for the status in brackets
+            throw new Error(`Venice did not answer the request with the tool definitions (${response.status})`)
+          }
+          for (const name of lookup.names) loaded.add(name)
+          toolTokens += countTokens(lookup.reminder)
+          baseRequest = request === baseRequest ? next : withRetryReminder(baseRequest, lookup.reminder)
+          request = next
+          stream = response.body
         }
-        lookups++
-        log(`  ~ loading tool definitions: ${lookup.names.join(', ')}`)
-        const response = await send(next, target, signal)
-        if (!response.ok) {
-          await response.body?.cancel()
-          // isRateLimit() looks for the status in brackets
-          throw new Error(`Venice did not answer the request with the tool definitions (${response.status})`)
-        }
-        for (const name of lookup.names) loaded.add(name)
-        toolTokens += countTokens(lookup.reminder)
-        baseRequest = request === baseRequest ? next : withRetryReminder(baseRequest, lookup.reminder)
-        request = next
-        stream = response.body
+      } catch (error) {
+        if (!held || signal?.aborted) throw error
+        warn('  ~ asking again with the tool definitions failed, going on with the calls made before:', error.message)
+        return held
       }
     }
     ;({ state, message } = yield* read(upstreamBody, mapping, baseRequest))
@@ -476,7 +490,7 @@ export async function* openaiChunks(body, mapping, upstreamBody, signal, { send 
       if (decision.judge) {
         if (!judgeEnabled || judged >= 2) break
         judged++
-        const verdict = await askJudge(body, message, signal)
+        const verdict = await askJudge(body, message, signal, send)
         if (verdict) log(`  ~ judge: ${verdict.verdict}${verdict.reason ? ` (${preview(verdict.reason, 100)})` : ''}`)
         decision = judgeDecision(verdict?.verdict)
       }
@@ -537,7 +551,7 @@ export async function* openaiChunks(body, mapping, upstreamBody, signal, { send 
             // text, which the client cannot run.
             let decision = shouldRetry({ message: fallbackMessage, lastRole: last?.role, available, required })
             if (decision.judge && judgeEnabled) {
-              const verdict = await askJudge(body, fallbackMessage, signal)
+              const verdict = await askJudge(body, fallbackMessage, signal, send)
               if (verdict) log(`  ~ judge: ${verdict.verdict}${verdict.reason ? ` (${preview(verdict.reason, 100)})` : ''}`)
               decision = judgeDecision(verdict?.verdict)
             }
@@ -745,9 +759,8 @@ async function handleImageEdits(req, res) {
   return answerImages(res, 'image edit', instructions, images, model, format)
 }
 
-async function handleChat(req, res) {
-  const body = await readJson(req)
-  // the window of the route the model takes now, which the live catalogue can change
+/** The upstream request for a client's, on the route and with the window the model has in the live catalogue now. */
+export function mapRequest(body) {
   const mapping = toVeniceRequest(body, { window: liveModel(body?.model, liveCatalogue(), chatRouteOverride)?.window })
   // a built-in model Venice now bills or dropped is never sent (catalogue.mjs)
   const refused = refusal(body.model, liveCatalogue())
@@ -755,6 +768,12 @@ async function handleChat(req, res) {
   mapping.route = routeOf(body.model, liveCatalogue(), chatRouteOverride)
   // honoured on the classic route only; the agent route ignores them
   mapping.sampling = samplingOptions(body, MODELS[body.model])
+  return mapping
+}
+
+async function handleChat(req, res) {
+  const body = await readJson(req)
+  const mapping = mapRequest(body)
 
   // Venice rejects null bytes ("String must not contain null bytes", HTTP 400)
   // and a nested leak in the system prompt breaks the whole session, so scrub

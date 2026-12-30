@@ -14,12 +14,14 @@ export const MCP_AGENT = 'venice-mcp'
  * OpenCode 2's own shape (`agents` with a `permissions` list) makes OpenCode 1
  * refuse the whole file, and both versions read the same one (checked with
  * 1.19.5 and 2.6.7).
+ *
+ * It only denies. The rules of an agent come after the user's global ones and
+ * the last match wins, so an `ask` or `allow` here would undo a global `deny`.
  */
 export const mcpAgent = {
   description: 'Use Venice Web with direct MCP tools',
   mode: 'primary',
   permission: {
-    external_directory: 'ask',
     execute: 'deny',
     // OpenCode 2's own tools that otherwise sit behind `execute` too: listed
     // directly they are 20 tools and 25,000 characters in every request

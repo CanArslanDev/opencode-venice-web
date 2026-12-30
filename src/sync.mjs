@@ -12,7 +12,7 @@
  *   node src/sync.mjs --no-catalogue  # write the built-in model list without asking the proxy
  *   node src/sync.mjs --agent-only    # add only the MCP agent, whatever version is installed
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import path from 'node:path'
 import os from 'node:os'
@@ -151,12 +151,16 @@ if (!args.includes('--remove')) addAgent(config, agentOnly)
 
 mkdirSync(path.dirname(configPath), { recursive: true })
 const tmp = `${configPath}.${process.pid}.tmp`
-writeFileSync(tmp, `${JSON.stringify(config, null, 2)}\n`, {
-  flag: 'wx',
-  // it can hold API keys: a private file stays private, a new one starts so
-  mode: existsSync(configPath) ? statSync(configPath).mode & 0o777 : 0o600,
-})
-renameSync(tmp, configPath)
+// it can hold API keys: a private file stays private, a new one starts so
+const mode = existsSync(configPath) ? statSync(configPath).mode & 0o777 : 0o600
+try {
+  writeFileSync(tmp, `${JSON.stringify(config, null, 2)}\n`, { flag: 'wx', mode })
+  chmodSync(tmp, mode) // the umask may have taken some of it
+  renameSync(tmp, configPath)
+} catch (error) {
+  rmSync(tmp, { force: true })
+  throw error
+}
 
 if (!agentOnly) log(`updated ${configPath} - provider "${providerID}" with ${written} models`)
 if (args.includes('--default')) log(`default model: ${providerID}/${DEFAULT_MODEL}`)

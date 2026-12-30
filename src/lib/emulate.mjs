@@ -493,21 +493,43 @@ To see their arguments, use {"name":"${DESCRIBE}","arguments":{"names":["exact n
 
 /**
  * Takes the `mcp_describe` calls out of a parsed reply, so that nothing after
- * this can pass one on to the client, and returns the names they ask for (null
- * without such a call). The names count wherever they stand in the arguments.
+ * this can pass one on to the client, and returns the names they ask for, or
+ * null when there is nothing to look up. The names count wherever they stand in
+ * the arguments, and the tool's own name in any spelling (`MCP_Describe`,
+ * `functions.mcp_describe`) that is not a tool of the client.
+ *
+ * @param {Map<string, object>} schemas every tool of the request
  */
-export function takeLookups(message) {
-  const isLookup = (call) => call.function.name === DESCRIBE
+export function takeLookups(message, schemas) {
+  const isLookup = ({ function: { name } }) => !schemas.has(name) && name.toLowerCase().replace(/[^a-z]/g, '').endsWith('mcpdescribe')
   if (!message.tool_calls?.some(isLookup)) return null
   const asked = message.tool_calls.filter(isLookup).flatMap((call) => Object.values(Object(safeJson(call.function.arguments))).flat())
   const calls = message.tool_calls.filter((call) => !isLookup(call))
   message.tool_calls = calls.length ? calls : null
-  return asked
+  // a finished answer or a question to the user needs no definitions
+  const answered = !calls.length && message.content.trim() && ['done', 'ask'].includes(message.status)
+  return answered ? null : asked
+}
+
+/**
+ * Whether a call to a tool the model has not seen the definition of can run as
+ * it is: every argument exists and no required one is missing. A call without
+ * arguments to a tool that takes some does not count, the model may not know
+ * about them.
+ */
+function fitsDefinition(call, fn) {
+  const args = safeJson(call.function.arguments)
+  const known = Object.keys(fn.parameters?.properties ?? {})
+  const required = Array.isArray(fn.parameters?.required) ? fn.parameters.required : []
+  if (!isPlainObject(args) || required.some((key) => !(key in args))) return false
+  const given = Object.keys(args)
+  return given.every((key) => known.includes(key)) && (given.length > 0 || known.length === 0)
 }
 
 /**
  * The definitions a reply needs before its calls can run: those it asked for
- * (`message.lookups`) and those of tools it called without having seen them.
+ * (`message.lookups`) and those of tools it called without having seen them,
+ * unless the call is right anyway (it often is for a tool from the history).
  * None of its calls has run yet, so the reminder asks for all of them again.
  *
  * @param {Map<string, object>|undefined} deferred definitions left out of the prompt
@@ -516,8 +538,9 @@ export function takeLookups(message) {
  */
 export function schemaLookup(message, deferred, loaded) {
   if (!deferred) return null
-  const called = (message.tool_calls ?? []).map((call) => call.function.name)
-  const names = [...new Set([...(message.lookups ?? []), ...called])].filter((name) => deferred.has(name) && !loaded.has(name))
+  const unseen = (name) => deferred.has(name) && !loaded.has(name)
+  const guessed = (message.tool_calls ?? []).filter((call) => unseen(call.function.name) && !fitsDefinition(call, deferred.get(call.function.name)))
+  const names = [...new Set([...(message.lookups ?? []).filter(unseen), ...guessed.map((call) => call.function.name)])]
   if (!names.length) return null
   const definitions = JSON.stringify(names.map((name) => deferred.get(name)))
   return {
@@ -527,15 +550,17 @@ export function schemaLookup(message, deferred, loaded) {
 }
 
 /**
- * Turns a reply that asked for definitions, gets none and calls nothing else
+ * Turns a reply that asked for definitions, gets none and says nothing else
  * into one to retry, with the reason. Without it the model would be told that
- * its reply was empty. A reply that also calls real tools goes on with those.
+ * its reply was empty. A reply that also calls real tools goes on with those,
+ * and a text without a status is judged like any other answer.
  *
  * @param {Map<string, object>} schemas every tool of the request
  * @param {string} [reason] why known definitions are not sent
  */
 export function refuseLookups(message, schemas, reason) {
   if (!message.lookups || message.tool_calls) return
+  if (message.content.trim() && message.status !== 'continue') return
   const unknown = message.lookups.filter((name) => !schemas.has(name))
   let why = reason ?? 'you already have those definitions, call the tool itself'
   if (unknown.length) why = `there is no tool named ${unknown.map((name) => JSON.stringify(name)).join(', ')}`

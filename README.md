@@ -71,13 +71,13 @@ curl -s 127.0.0.1:3456/health
 
 With OpenCode 1 there is nothing to do: it lists MCP tools directly and `venice-web` models call them like any other tool. OpenCode 2 puts them behind its Code Mode, which confuses these models and is hidden from them, so a connected server is never called. There are two ways around that.
 
-**The `venice-mcp` agent.** `venice-web-sync` (and so `install.sh`) adds it when OpenCode 2 is installed; if you installed OpenCode 2 later, run `node src/sync.mjs --agent-only`. Select it as the primary agent, together with a `venice-web` model:
+**The `venice-mcp` agent.** `venice-web-sync` (and so `install.sh`) adds it when OpenCode 2 is installed. Run the sync once after updating from 0.3.0 or after installing OpenCode 2. Select it as the primary agent, together with a `venice-web` model:
 
 ```sh
 opencode run --agent venice-mcp -m venice-web/deepseek-v4-1-flash-free "Use Context7 to look up Node.js file permissions"
 ```
 
-It is an ordinary agent without Code Mode: OpenCode lists the MCP tools directly, asks for permissions and runs the calls. Permission rules you gave to `build` or `plan` do not apply to it, so repeat the ones you need. Your other agents and defaults stay as they are, and once you change `venice-mcp` in `opencode.json` the sync leaves it alone.
+It is an ordinary agent without Code Mode: OpenCode lists the MCP tools directly and runs the calls under your global permission rules. Rules you gave only to `build` or `plan` do not apply to it, so repeat the ones you need. OpenCode's own `automation_*`, `generate_*` and `opencode_*` tools stay hidden in it, so an MCP server needs another name than those. Your other agents and defaults stay as they are, and once you change `venice-mcp` in `opencode.json` the sync leaves it alone.
 
 **One server at a time.** Set `"codemode": false` on a server under `mcp` in `opencode.json`. OpenCode 2 then lists the tools of that server directly, for every agent and every model.
 
@@ -180,7 +180,7 @@ curl -s 127.0.0.1:3456/v1/images/edits -F image=@photo.png -F 'prompt=make the s
 | `node src/login.mjs --browser brave` | pick a browser explicitly (brave, chrome, edge, chromium, firefox) |
 | `node src/login.mjs --cookie "__client=…" --ua "Mozilla/5.0 …"` | manual mode for unsupported browsers (wallet sign-in: pass `__venice-auth.session-token=…` instead) |
 | `node src/sync.mjs` | add/update the OpenCode provider, and the `venice-mcp` agent when OpenCode 2 is installed |
-| `node src/sync.mjs --agent-only` | add only the `venice-mcp` agent |
+| `node src/sync.mjs --agent-only` | add only the `venice-mcp` agent, also when the sync does not find OpenCode 2 (the desktop app without the command line) |
 | `node src/sync.mjs --default` | also set `model` and `small_model` |
 | `node src/sync.mjs --base-url <url>` | point OpenCode at a proxy on another machine (kept on later syncs) |
 | `node src/sync.mjs --remove` | remove the provider and the agent again (an agent you changed or made the default stays) |
