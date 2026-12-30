@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { crc32, deflateSync } from 'node:zlib'
-import { UNKNOWN_IMAGE_TOKENS, countTokens, imageDimensions, imageTokens, promptTokens } from '../src/lib/emulate.mjs'
+import { UNKNOWN_IMAGE_TOKENS, countTokens, imageDimensions, imageTokens, promptTokens, toVeniceRequest } from '../src/lib/emulate.mjs'
 
 function chunk(type, data) {
   const head = Buffer.alloc(8)
@@ -79,11 +79,12 @@ test('tool calls and tool results count; older images count as their placeholder
   assert.equal(promptTokens(messages), expected)
 })
 
-test('the tool list counts towards the prompt estimate', () => {
-  const messages = [{ role: 'user', content: 'hi' }]
+test('the tool list is counted as it goes into the prompt', () => {
   const tools = [{ type: 'function', function: { name: 'bash', description: 'x'.repeat(4000), parameters: { type: 'object' } } }]
-  const without = promptTokens(messages)
-  assert.equal(promptTokens(messages, []), without)
-  assert.ok(promptTokens(messages, tools) - without >= 1000)
-  assert.ok(promptTokens(undefined, tools) >= 1000)
+  const counted = (extra) => toVeniceRequest({ model: 'deepseek-v4-1-flash-free', messages: [{ role: 'user', content: 'hi' }], ...extra }).toolTokens
+  assert.equal(counted({}), 0)
+  assert.equal(counted({ tools }), countTokens(JSON.stringify([tools[0].function])))
+  // not sent, so not counted: a hidden wrapper, and every tool with tool_choice none
+  assert.equal(counted({ tools: [...tools, { type: 'function', function: { name: 'execute', description: 'y'.repeat(4000) } }] }), counted({ tools }))
+  assert.equal(counted({ tools, tool_choice: 'none' }), 0)
 })

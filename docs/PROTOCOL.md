@@ -196,6 +196,30 @@ So the proxy hides the tool machinery from Venice entirely and asks the model fo
 
 The proxy then emits real OpenAI `tool_calls` and, on the next turn, sends results back as a user message containing `{"tool_result": {"tool_call_id": …, "content": …}}`.
 
+### MCP tools and long tool lists
+
+**OpenCode 2 and `venice-mcp`.** OpenCode 1 lists MCP tools directly, named `<server>_<tool>`. OpenCode 2 puts them behind `execute` (Code Mode), which the proxy filters out ("Things that do not help" below), so a Venice model never learns that they exist. The `venice-mcp` agent (`src/lib/opencode.mjs`, written by `sync`) denies `execute`, and OpenCode 2 then lists MCP tools directly. Connections, permissions and calls stay with OpenCode; the proxy only sees more functions in the request.
+
+Without `execute`, OpenCode 2 also lists its own Code Mode tools, which `build` keeps hidden, so the agent denies those as well (2.6.7, no MCP server connected):
+
+| Agent | Tools | Characters |
+| --- | --- | --- |
+| `build` | 12 | 13,250 |
+| `execute` denied and nothing else | 32 | 37,990 |
+| `venice-mcp` | 12 | 12,482 |
+
+`opencode_worktree_remove` stays: it goes by the permission for `edit`.
+
+The agent is written in OpenCode 1's shape (`agent` with `permission`). Both versions read the same `opencode.json`, and OpenCode 1 refuses to start when it finds OpenCode 2's `permissions` list there ("V2 permissions are not supported by OpenCode V1"), while OpenCode 2 converts the old shape (2026-12-30, 1.19.5 and 2.6.7). It contains nothing but denials: an agent's rules come after the user's global ones and the last match wins, so an `ask` for `external_directory`, for example, would undo a global `deny`.
+
+**Long lists.** The tool list is part of the system prompt and counts against what the model reads (§2d). Past a fifth of that window, `toolCatalogue()` lists MCP tools as `[name, purpose]` only. No request says where a tool comes from, so every name with an underscore counts as MCP, except the usual names of other agents' file and shell tools (`read_file`, `run_command`, ...). The tool a named `tool_choice` demands and the last three MCP tools called keep their definitions. Asking for a definition costs a whole generation, so the list stays complete when shortening it would save less than a quarter. With the measured windows it starts at about 25,000 characters for a 32k model (OpenCode 1 alone sends 21,000) and at 190,000 for `deepseek-v4-1-flash-free`, which in practice gets the whole list.
+
+**`mcp_describe`.** With a shortened list the model can call `mcp_describe` with `{"names":["server_tool"]}`, a tool that only exists between the model and the proxy. `openaiChunks()` answers it inside the same client request: the definitions go into a user reminder and the model is asked for the whole batch again, because nothing of it has run. A call to a tool the model has not seen the definition of is treated the same way, unless its arguments fit the definition anyway, as they usually do for a tool from the history (`schemaLookup()`). Two such rounds are allowed per request, and what was handed out stays in the prompt of every later retry. `takeLookups()` removes the calls right after parsing, in any spelling of the name, so they cannot reach the client.
+
+A lookup can cost time but never a call. When asking again fails or brings nothing better, `read()` goes on with the calls to real tools it had held back; without any, the failure is reported like one of the request itself. A lookup that brings nothing (an unknown name, one that is defined already, a third round, or definitions that no longer fit the classic route's window) is retried with the reason, and if the model does nothing else the turn ends with `LOOKUP_GAVE_UP`. A call to a real tool that stays invalid after the retries goes to the client, as with a short list, and OpenCode tells the model what is missing. A client that has its own `mcp_describe` always gets the whole list.
+
+`scripts/smoke-mcp.mjs` runs the round trip with OpenCode 2, a private MCP server and a real model.
+
 ### Reliability measures
 
 A small model asked for a custom format is *usually* compliant, but not always. Four measures, each measured on ~6-12 runs of a real OpenCode session:

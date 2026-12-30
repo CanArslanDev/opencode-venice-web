@@ -27,6 +27,17 @@ Symptom: the model says things like *"the tools are not available / Tool not fou
 3. If the raw text *is* an envelope and still does not parse, you found a parser bug: the envelope scanner lives in `src/lib/emulate.mjs` (`extractEnvelopes`), with tests in `test/emulate.test.mjs`.
 4. If the raw text is prose, the model is not following the contract: switch models (`venice-web/qwen-3-8-27b` and `venice-web/zai-org-glm-5.2` are the most obedient in testing) or tighten `TOOL_PROMPT`.
 
+## MCP servers are connected, but the model never calls them
+
+OpenCode 2 puts MCP tools behind its Code Mode, which the proxy hides from the models. Select the `venice-mcp` agent, or set `"codemode": false` on the server (README, "MCP tools"). OpenCode 1 does not need either.
+
+The log shows what the model got: the tool list of the `->` line has to contain names like `context7_query-docs`. `• 45 by name only` on that line means the list was too long for the model's window, so it asks for the definitions it needs:
+
+```
+  ~ loading tool definitions: github_create_issue
+  <- tools: github_create_issue({"title":"…"})
+```
+
 ## `401` / "refresh the cookies" / Cloudflare challenge
 
 The session cookie is stale, was rotated by a fresh browser login, or Cloudflare decided to challenge your IP.

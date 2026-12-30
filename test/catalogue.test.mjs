@@ -20,7 +20,7 @@ import {
   withSummary,
 } from '../src/lib/catalogue.mjs'
 import { DEFAULT_MODEL, MODELS } from '../src/lib/models.mjs'
-import { createServer } from '../src/lib/server.mjs'
+import { createServer, mapRequest } from '../src/lib/server.mjs'
 
 /** A catalogue answer shaped like `GET /api/app/models` (sections of model entries). */
 function appModels({ free = [], paid = [], inactive = [] } = {}) {
@@ -149,6 +149,19 @@ test('the server refuses a paid model before contacting Venice, and leaves it ou
   assert.deepEqual(catalogueSummary(), { checked: '2026-12-19T00:00:00.000Z', refused: ['qwen3-6-27b'], classic: [DEFAULT_MODEL], unmeasured: [] })
 })
 
+test('a request is mapped for the route and the window the model has now', (t) => {
+  t.after(() => setLiveCatalogue(null))
+  const tools = Array.from({ length: 40 }, (_, i) => ({ type: 'function', function: { name: `docs_${i}`, parameters: { type: 'object', properties: { a: { type: 'string', description: 'x'.repeat(900) } } } } }))
+  const body = { model: DEFAULT_MODEL, messages: [{ role: 'user', content: 'hi' }], tools }
+  setLiveCatalogue(catalogueWith())
+  const usual = mapRequest(body)
+  assert.deepEqual([usual.route, usual.window, usual.deferred], ['agent', MODELS[DEFAULT_MODEL].window, undefined])
+  // off the agent route it reads much less, so the long tool list is shortened
+  setLiveCatalogue(catalogueWith({ agent: ['default'] }))
+  const moved = mapRequest(body)
+  assert.deepEqual([moved.route, moved.window, moved.deferred.size], ['classic', MODELS[DEFAULT_MODEL].classicWindow, 40])
+})
+
 test('sync leaves out what the running proxy refuses', async (t) => {
   const summary = { checked: '2026-12-19T00:00:00.000Z', refused: ['qwen3-6-27b'], classic: [DEFAULT_MODEL] }
   const proxy = createHttpServer((req, res) => {
@@ -166,7 +179,8 @@ test('sync leaves out what the running proxy refuses', async (t) => {
   const baseURL = `http://127.0.0.1:${proxy.address().port}/v1`
   // async spawn: the fake proxy runs in this process and must keep answering
   const output = await new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [script, '--config', file, '--base-url', baseURL], { stdio: ['ignore', 'pipe', 'pipe'] })
+    // no `opencode` on PATH: sync would ask the one of this machine for its version
+    const child = spawn(process.execPath, [script, '--config', file, '--base-url', baseURL], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, PATH: dir } })
     let text = ''
     child.stdout.on('data', (chunk) => (text += chunk))
     child.stderr.on('data', (chunk) => (text += chunk))

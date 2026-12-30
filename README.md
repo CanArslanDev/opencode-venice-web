@@ -41,7 +41,7 @@ That installs the code to `~/.local/share/opencode-venice-web`, adds the `venice
 
 Add `--with-nul-plugin` if you also use other providers from OpenCode (see [NUL bytes](#nul-bytes-and-400-invalid-request)).
 
-Then **restart OpenCode** and pick a model such as `venice-web/deepseek-v4-1-flash-free`.
+Then **restart OpenCode** and pick a model such as `venice-web/deepseek-v4-1-flash-free`. To use MCP servers with OpenCode 2, see [MCP tools](#mcp-tools).
 
 Or without cloning:
 
@@ -66,6 +66,22 @@ Check everything is wired up:
 node src/doctor.mjs      # or venice-web-doctor
 curl -s 127.0.0.1:3456/health
 ```
+
+### MCP tools
+
+With OpenCode 1 there is nothing to do: it lists MCP tools directly and `venice-web` models call them like any other tool. OpenCode 2 puts them behind its Code Mode, which confuses these models and is hidden from them, so a connected server is never called. There are two ways around that.
+
+**The `venice-mcp` agent.** `venice-web-sync` (and so `install.sh`) adds it when OpenCode 2 is installed. Run the sync once after updating from 0.3.0 or after installing OpenCode 2. Select it as the primary agent, together with a `venice-web` model:
+
+```sh
+opencode run --agent venice-mcp -m venice-web/deepseek-v4-1-flash-free "Use Context7 to look up Node.js file permissions"
+```
+
+It is an ordinary agent without Code Mode: OpenCode lists the MCP tools directly and runs the calls under your global permission rules. Rules you gave only to `build` or `plan` do not apply to it, so repeat the ones you need. OpenCode's own `automation_*`, `generate_*` and `opencode_*` tools stay hidden in it, so an MCP server needs another name than those. Your other agents and defaults stay as they are, and once you change `venice-mcp` in `opencode.json` the sync leaves it alone.
+
+**One server at a time.** Set `"codemode": false` on a server under `mcp` in `opencode.json`. OpenCode 2 then lists the tools of that server directly, for every agent and every model.
+
+If a tool does not show up, check the server in `/mcps` and run `/reload` after changing the config. Names, descriptions and results of MCP tools go to Venice like the rest of the conversation. A long tool list would leave little room for the conversation on models that read about 32k tokens, so there the proxy sends MCP tools by name and purpose only, and the model asks for the definitions it needs ([docs/PROTOCOL.md](docs/PROTOCOL.md) §4).
 
 ### Updating
 
@@ -163,15 +179,17 @@ curl -s 127.0.0.1:3456/v1/images/edits -F image=@photo.png -F 'prompt=make the s
 | `node src/login.mjs` | (re)read the browser cookie and store the session |
 | `node src/login.mjs --browser brave` | pick a browser explicitly (brave, chrome, edge, chromium, firefox) |
 | `node src/login.mjs --cookie "__client=…" --ua "Mozilla/5.0 …"` | manual mode for unsupported browsers (wallet sign-in: pass `__venice-auth.session-token=…` instead) |
-| `node src/sync.mjs` | add/update the OpenCode provider |
+| `node src/sync.mjs` | add/update the OpenCode provider, and the `venice-mcp` agent when OpenCode 2 is installed |
+| `node src/sync.mjs --agent-only` | add only the `venice-mcp` agent, also when the sync does not find OpenCode 2 (the desktop app without the command line) |
 | `node src/sync.mjs --default` | also set `model` and `small_model` |
 | `node src/sync.mjs --base-url <url>` | point OpenCode at a proxy on another machine (kept on later syncs) |
-| `node src/sync.mjs --remove` | remove the provider again |
+| `node src/sync.mjs --remove` | remove the provider and the agent again (an agent you changed or made the default stays) |
 | `node src/doctor.mjs` | diagnose node/session/proxy/config |
 | `node src/update.mjs` | install the newest release and restart the service (from the install directory) |
 | `node src/update.mjs --check` | only report whether a newer release exists |
 | `npm test` | unit tests for the parser and translator |
 | `node test/smoke.mjs` | end-to-end smoke test against a running proxy |
+| `node scripts/smoke-mcp.mjs` | the same for MCP: OpenCode 2, a test server and a real model (from a checkout) |
 
 `install.sh` also understands `--uninstall` (`--purge` deletes the stored session too).
 
@@ -227,7 +245,7 @@ All environment variables are optional; the defaults are what the installer uses
 - **Classic route rewrites `^4[`.** Venice turns a caret, a number and a bracket in a model's output into `^1^[` there, which breaks regexes like `^4[0-9][0-9]$`. The proxy logs it but cannot undo it; the agent-route models are not affected.
 - **Unlimited, not infinite.** Venice's fair-use and Cloudflare bot checks apply. A Cloudflare challenge surfaces as HTTP 401 with a "refresh the cookies" message.
 - **Images: what is sent.** The images of your latest message go to the model as images, on every step of the work they start. Images from earlier messages stay in the history as `[image]` and are not sent again. Only pictures inside the request (data URLs, which is what OpenCode sends) are used, up to 10 per message; the proxy never downloads an image from a URL.
-- **Web session, not API route.** Anything that needs the official API surface (embeddings, video, `/responses`) still has to use `api.venice.ai` with an API key. Both can coexist in OpenCode - the installer only *adds* a provider.
+- **Web session, not API route.** Anything that needs the official API surface (embeddings, video, `/responses`) still has to use `api.venice.ai` with an API key. Both can coexist in OpenCode - the installer only *adds* a provider (and, for OpenCode 2, an agent).
 
 ### NUL bytes and `400 Invalid request parameters`
 

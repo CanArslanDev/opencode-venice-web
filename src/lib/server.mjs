@@ -21,8 +21,10 @@ import {
   parseJudgeVerdict,
   parseToolReply,
   preferAnswer,
+  refuseLookups,
   repeatAfterLoop,
   retryRequest,
+  schemaLookup,
   serverLoopMessage,
   shouldRetry,
   MAX_IMAGES,
@@ -32,8 +34,11 @@ import {
   RequestError,
   requiredToolChoice,
   sseReader,
+  takeLookups,
   toVeniceRequest,
+  withRetryReminder,
   writtenAfterNativeCall,
+  LOOKUP_GAVE_UP,
   NATIVE_CALL_REMINDER,
   NATIVE_LOOP_GAVE_UP,
 } from './emulate.mjs'
@@ -282,7 +287,7 @@ function sendChat(request, mapping, signal) {
  * failure (network, timeout, an unreadable verdict) returns `null`, which keeps
  * the reply: the judge can only add a retry, never block an answer.
  */
-async function askJudge(body, message, signal) {
+async function askJudge(body, message, signal, send) {
   const model = judgeModel || body.model
   if (refusal(model, liveCatalogue())) {
     warn(`  ~ judge: ${model} is not free on Venice any more, keeping the reply`)
@@ -291,7 +296,7 @@ async function askJudge(body, message, signal) {
   const timeout = AbortSignal.timeout(judgeTimeoutMs)
   try {
     const route = routeOf(model, liveCatalogue(), chatRouteOverride)
-    const response = await sendChat(
+    const response = await send(
       buildJudgeRequest(body, message, model),
       { route, images: [] },
       signal ? AbortSignal.any([signal, timeout]) : timeout,
@@ -347,8 +352,11 @@ export function acceptsFallback(fallbackState, fallbackMessage, current, decisio
   return !!fallbackState?.terminal && !decision?.retry && preferAnswer(fallbackMessage, current)
 }
 
+/** How often one client request may ask Venice again just to hand out tool definitions. */
+const MAX_LOOKUPS = 2
+
 /**
- * Yields OpenAI chunks for one request.
+ * Yields OpenAI chunks for one request. `send` is replaced in tests.
  *
  * Reliability: an empty reply, prose instead of the envelope, an envelope that
  * cannot be read, a tool call the agent cannot execute, `status: continue`
@@ -356,7 +364,7 @@ export function acceptsFallback(fallbackState, fallbackMessage, current, decisio
  * upstream attempt (free on the web plan). `preferAnswer()` decides whether the
  * retry replaces the first answer, so a retry can never blank out a good reply.
  */
-async function* openaiChunks(body, mapping, upstreamBody, signal) {
+export async function* openaiChunks(body, mapping, upstreamBody, signal, { send = sendChat } = {}) {
   const id = `chatcmpl-${randomUUID().replaceAll('-', '')}`
   const created = Math.floor(Date.now() / 1000)
   const chunk = (delta, finish = null, extra = {}) => ({
@@ -370,8 +378,9 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
 
   yield chunk({ role: 'assistant', content: '' })
 
-  let state = yield* collectStream(upstreamBody, mapping, chunk, { stopServerLoop: mapping.emulatedTools })
+  let state
   let message = null
+  let toolTokens = mapping.toolTokens
   // the route of the reply that is sent, which the classic-route fallback changes
   let answeredRoute = mapping.route
 
@@ -382,7 +391,7 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
     const demanded = requiredToolChoice(body)
     const required = typeof demanded === 'string' && !mapping.toolNames.has(demanded) ? true : demanded
     let attempt = 0
-    const read = (text, collected) => {
+    const parse = (text, collected) => {
       // every attempt, not only the one that is kept: discarded retries are where
       // the odd replies hide
       debugRaw(
@@ -396,6 +405,7 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
         return serverLoopMessage()
       }
       const parsed = parseToolReply(text)
+      if (mapping.deferred) parsed.lookups = takeLookups(parsed, mapping.toolSchemas)
       for (const rename of inspectCalls(parsed, mapping.toolSchemas)) log(`  ~ tool name ${rename}`)
       if (writtenAfterNativeCall(parsed, collected)) {
         log(`  ~ answer written after ${collected.steps.size} venice step(s) of "Tool not found" (native calls: ${[...collected.nativeTools].join(', ')}), discarding it`)
@@ -403,7 +413,60 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
       }
       return parsed
     }
-    message = read(state.text, state)
+    // Definitions left out of the prompt (toolCatalogue) are handed out inside
+    // this client request. They go into `baseRequest` too, so every later
+    // attempt of the turn, on either route, still has them.
+    let baseRequest = mapping.request
+    const loaded = new Set()
+    let lookups = 0
+    // the classic route silently drops the start of a prompt longer than this (§2d)
+    const classicLimit = MODELS[body.model].classicWindow ?? mapping.window
+    const fits = (request, target) => target.route !== 'classic' || classicPromptTokens(toClassicRequest(request)) <= classicLimit
+
+    /**
+     * Reads one upstream reply. When it needs definitions, asks again with them
+     * and reads the reply to that. The calls to real tools in a reply that was
+     * held back for this still count when asking again fails or brings nothing
+     * better, so a lookup can cost time but never a call.
+     */
+    async function* read(stream, target, request) {
+      let held = null
+      try {
+        for (;;) {
+          const collected = yield* collectStream(stream, target, chunk, { stopServerLoop: true })
+          const parsed = parse(collected.text, collected)
+          const heldIsBetter = () => !!held && (!collected.terminal || preferAnswer(held.message, parsed))
+          const lookup = schemaLookup(parsed, mapping.deferred, loaded)
+          const next = lookup && withRetryReminder(request, lookup.reminder)
+          let refused
+          if (lookup && lookups >= MAX_LOOKUPS) refused = 'no more definitions can be loaded now, call one of the tools you have'
+          else if (lookup && !fits(next, target)) refused = 'those definitions do not fit in what is left of the context, ask for fewer'
+          if (!lookup || refused) {
+            refuseLookups(parsed, mapping.toolSchemas, refused)
+            return heldIsBetter() ? held : { state: collected, message: parsed }
+          }
+          if (parsed.tool_calls && !heldIsBetter()) held = { state: collected, message: parsed }
+          lookups++
+          log(`  ~ loading tool definitions: ${lookup.names.join(', ')}`)
+          const response = await send(next, target, signal)
+          if (!response.ok) {
+            await response.body?.cancel()
+            // isRateLimit() looks for the status in brackets
+            throw new Error(`Venice did not answer the request with the tool definitions (${response.status})`)
+          }
+          for (const name of lookup.names) loaded.add(name)
+          toolTokens += countTokens(lookup.reminder)
+          baseRequest = request === baseRequest ? next : withRetryReminder(baseRequest, lookup.reminder)
+          request = next
+          stream = response.body
+        }
+      } catch (error) {
+        if (!held || signal?.aborted) throw error
+        warn('  ~ asking again with the tool definitions failed, going on with the calls made before:', error.message)
+        return held
+      }
+    }
+    ;({ state, message } = yield* read(upstreamBody, mapping, baseRequest))
     const last = [...(body.messages ?? [])].reverse().find((item) => item.role !== 'system' && item.role !== 'developer')
     let judged = 0
     let formatRetries = 0
@@ -427,7 +490,7 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
       if (decision.judge) {
         if (!judgeEnabled || judged >= 2) break
         judged++
-        const verdict = await askJudge(body, message, signal)
+        const verdict = await askJudge(body, message, signal, send)
         if (verdict) log(`  ~ judge: ${verdict.verdict}${verdict.reason ? ` (${preview(verdict.reason, 100)})` : ''}`)
         decision = judgeDecision(verdict?.verdict)
       }
@@ -437,13 +500,13 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
       log(`  ~ ${decision.reason}, retrying...`)
       try {
         // the retry resends the same image parts, so their bytes go along again
-        const retryResponse = await sendChat(retryRequest(mapping.request, decision.reminder, { nativeLoop }), mapping, signal)
+        const request = retryRequest(baseRequest, decision.reminder, { nativeLoop })
+        const retryResponse = await send(request, mapping, signal)
         if (!retryResponse.ok) break
         // Every retry is stopped at a native call too: an answer written after
         // "Tool not found" is discarded anyway (writtenAfterNativeCall), so
         // reading the loop to the end only costs time.
-        const retryState = yield* collectStream(retryResponse.body, mapping, chunk, { stopServerLoop: true })
-        const retryMessage = read(retryState.text, retryState)
+        const { state: retryState, message: retryMessage } = yield* read(retryResponse.body, mapping, request)
         if (retryMessage.serverLoop) nativeLoop = true
         if (preferAnswer(retryMessage, message, { replaceAnswer: decision.replaceAnswer })) {
           state = retryState
@@ -467,20 +530,19 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
     // handing the turn back with the note, if the prompt fits what that route
     // reads (shouldTryClassicRoute).
     if (message.serverLoop) {
-      const fallbackRequest = retryRequest(mapping.request, NATIVE_CALL_REMINDER, { nativeLoop: true })
+      const fallbackRequest = retryRequest(baseRequest, NATIVE_CALL_REMINDER, { nativeLoop: true })
       const fallback = shouldTryClassicRoute(mapping, message, fallbackRequest)
       if (fallback.reason) log(`  ~ no classic-route fallback: ${fallback.reason}`)
       if (fallback.tryClassic) {
         log('  ~ every attempt hit the venice tool loop, trying the classic route...')
         try {
           const classicMapping = { ...mapping, route: 'classic' }
-          const fallbackResponse = await sendChat(fallbackRequest, classicMapping, signal)
+          const fallbackResponse = await send(fallbackRequest, classicMapping, signal)
           if (!fallbackResponse.ok) {
             await fallbackResponse.body?.cancel()
             warn(`  ~ classic-route fallback: HTTP ${fallbackResponse.status}`)
           } else {
-            const fallbackState = yield* collectStream(fallbackResponse.body, classicMapping, chunk, { stopServerLoop: true })
-            const fallbackMessage = read(fallbackState.text, fallbackState)
+            const { state: fallbackState, message: fallbackMessage } = yield* read(fallbackResponse.body, classicMapping, fallbackRequest)
             // Keep the reply only when the normal loop would accept it as it
             // stands: nothing that loop would retry for its format, and a final
             // answer after a tool result passed by the judge, which would
@@ -489,7 +551,7 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
             // text, which the client cannot run.
             let decision = shouldRetry({ message: fallbackMessage, lastRole: last?.role, available, required })
             if (decision.judge && judgeEnabled) {
-              const verdict = await askJudge(body, fallbackMessage, signal)
+              const verdict = await askJudge(body, fallbackMessage, signal, send)
               if (verdict) log(`  ~ judge: ${verdict.verdict}${verdict.reason ? ` (${preview(verdict.reason, 100)})` : ''}`)
               decision = judgeDecision(verdict?.verdict)
             }
@@ -511,8 +573,12 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
 
     // every attempt looped: say so, without claiming the tools are broken
     if (message.serverLoop) message.content = NATIVE_LOOP_GAVE_UP
+    // every attempt only asked for definitions (refuseLookups)
+    else if (message.problems?.length && !message.tool_calls) message.content = LOOKUP_GAVE_UP
     // Never forward a blank assistant turn: it is invisible in the client.
     applyFallback(message, state.text)
+  } else {
+    state = yield* collectStream(upstreamBody, mapping, chunk)
   }
 
   if (!state.terminal) throw new Error('the Venice stream ended before response.completed')
@@ -543,7 +609,7 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
     }
   }
 
-  const prompt = promptTokens(body.messages, body.tools)
+  const prompt = promptTokens(body.messages) + toolTokens
   const completion = countTokens(contentForUsage) + countTokens(state.reasoning)
   yield chunk({}, finish, {
     usage: { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion },
@@ -693,15 +759,21 @@ async function handleImageEdits(req, res) {
   return answerImages(res, 'image edit', instructions, images, model, format)
 }
 
-async function handleChat(req, res) {
-  const body = await readJson(req)
-  const mapping = toVeniceRequest(body)
+/** The upstream request for a client's, on the route and with the window the model has in the live catalogue now. */
+export function mapRequest(body) {
+  const mapping = toVeniceRequest(body, { window: liveModel(body?.model, liveCatalogue(), chatRouteOverride)?.window })
   // a built-in model Venice now bills or dropped is never sent (catalogue.mjs)
   const refused = refusal(body.model, liveCatalogue())
   if (refused) throw new RequestError(refused, 'model_not_available')
   mapping.route = routeOf(body.model, liveCatalogue(), chatRouteOverride)
   // honoured on the classic route only; the agent route ignores them
   mapping.sampling = samplingOptions(body, MODELS[body.model])
+  return mapping
+}
+
+async function handleChat(req, res) {
+  const body = await readJson(req)
+  const mapping = mapRequest(body)
 
   // Venice rejects null bytes ("String must not contain null bytes", HTTP 400)
   // and a nested leak in the system prompt breaks the whole session, so scrub
@@ -723,7 +795,7 @@ async function handleChat(req, res) {
 
   const names = [...mapping.toolNames]
   log(
-    `-> ${body.model}${mapping.route === 'classic' ? ' (classic)' : ''} • ${body.messages?.length ?? 0} msgs • ${names.length} tools${names.length ? ` [${names.join(',')}]` : ''}${mapping.images.length ? ` • ${mapping.images.length} image(s)` : ''} • stream=${body.stream !== false}`,
+    `-> ${body.model}${mapping.route === 'classic' ? ' (classic)' : ''} • ${body.messages?.length ?? 0} msgs • ${names.length} tools${names.length ? ` [${names.join(',')}]` : ''}${mapping.deferred ? ` • ${mapping.deferred.size} by name only` : ''}${mapping.images.length ? ` • ${mapping.images.length} image(s)` : ''} • stream=${body.stream !== false}`,
   )
 
   const abort = new AbortController()

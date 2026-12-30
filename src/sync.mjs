@@ -1,21 +1,25 @@
 #!/usr/bin/env node
 /**
  * venice-web sync - writes the `venice-web` provider into an OpenCode config
- * file, pointing it at the local proxy. Existing settings are preserved.
+ * file, pointing it at the local proxy, and the `venice-mcp` agent when
+ * OpenCode 2 is installed. Existing settings are preserved.
  *
- *   node src/sync.mjs                 # add/update the provider
+ *   node src/sync.mjs                 # add/update the provider (and the agent for OpenCode 2)
  *   node src/sync.mjs --default       # also make it the default + small model
- *   node src/sync.mjs --remove        # remove provider (and default if ours)
+ *   node src/sync.mjs --remove        # remove provider and agent (and default if ours)
  *   node src/sync.mjs --config <path> # target another config file
  *   node src/sync.mjs --base-url <url> # proxy on another machine (kept on later syncs)
  *   node src/sync.mjs --no-catalogue  # write the built-in model list without asking the proxy
+ *   node src/sync.mjs --agent-only    # add only the MCP agent, whatever version is installed
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { isDeepStrictEqual } from 'node:util'
 import path from 'node:path'
 import os from 'node:os'
 import { port, providerID } from './lib/config.mjs'
 import { DEFAULT_MODEL, DEFAULT_SMALL_MODEL, MODELS, openCodeLimit } from './lib/models.mjs'
 import { withSummary } from './lib/catalogue.mjs'
+import { MCP_AGENT, findOpenCode2, mcpAgent } from './lib/opencode.mjs'
 import { log, warn } from './lib/log.mjs'
 
 const args = process.argv.slice(2)
@@ -62,14 +66,48 @@ async function catalogueOf(baseURL) {
   }
 }
 
+/**
+ * Adds the `venice-mcp` agent (lib/opencode.mjs) when it is asked for or
+ * OpenCode 2 is installed. One that is there already is never changed, in
+ * either of the two places OpenCode reads agents from.
+ */
+function addAgent(config, asked) {
+  const existing = config.agent?.[MCP_AGENT] ?? config.agents?.[MCP_AGENT]
+  if (existing) {
+    if (!isDeepStrictEqual(existing, mcpAgent)) log(`kept your own "${MCP_AGENT}" agent`)
+    else if (asked) log(`the "${MCP_AGENT}" agent is there already`)
+    return
+  }
+  if (!asked && !findOpenCode2()) return
+  config.agent = { ...config.agent, [MCP_AGENT]: mcpAgent }
+  log(`added the "${MCP_AGENT}" agent: select it with a ${providerID} model to use MCP tools in OpenCode 2`)
+}
+
+/** Takes the agent out again, unless it was changed or is the default agent. */
+function removeAgent(config) {
+  if (!config.agent?.[MCP_AGENT]) return
+  if (!isDeepStrictEqual(config.agent[MCP_AGENT], mcpAgent) || config.default_agent === MCP_AGENT) {
+    log(`kept the "${MCP_AGENT}" agent: it was changed or is your default agent`)
+    return
+  }
+  delete config.agent[MCP_AGENT]
+  if (!Object.keys(config.agent).length) delete config.agent
+}
+
 const config = existsSync(configPath) ? JSON.parse(readFileSync(configPath, 'utf8')) : {}
+const agentOnly = args.includes('--agent-only')
+if (agentOnly && (args.includes('--remove') || args.includes('--default'))) {
+  warn('--agent-only cannot be combined with --remove or --default')
+  process.exit(2)
+}
 let written = Object.keys(MODELS).length
 
 if (args.includes('--remove')) {
+  removeAgent(config)
   delete config.provider?.[providerID]
   if (String(config.model ?? '').startsWith(`${providerID}/`)) delete config.model
   if (String(config.small_model ?? '').startsWith(`${providerID}/`)) delete config.small_model
-} else {
+} else if (!agentOnly) {
   config.$schema ??= 'https://opencode.ai/config.json'
   config.provider ??= {}
   const baseURL = providerBaseURL(config.provider[providerID]?.options?.baseURL, flag('base-url'))
@@ -109,11 +147,21 @@ if (args.includes('--remove')) {
   }
 }
 
-mkdirSync(path.dirname(configPath), { recursive: true })
-const tmp = `${configPath}.tmp`
-writeFileSync(tmp, `${JSON.stringify(config, null, 2)}\n`)
-renameSync(tmp, configPath)
+if (!args.includes('--remove')) addAgent(config, agentOnly)
 
-log(`updated ${configPath} - provider "${providerID}" with ${written} models`)
+mkdirSync(path.dirname(configPath), { recursive: true })
+const tmp = `${configPath}.${process.pid}.tmp`
+// it can hold API keys: a private file stays private, a new one starts so
+const mode = existsSync(configPath) ? statSync(configPath).mode & 0o777 : 0o600
+try {
+  writeFileSync(tmp, `${JSON.stringify(config, null, 2)}\n`, { flag: 'wx', mode })
+  chmodSync(tmp, mode) // the umask may have taken some of it
+  renameSync(tmp, configPath)
+} catch (error) {
+  rmSync(tmp, { force: true })
+  throw error
+}
+
+if (!agentOnly) log(`updated ${configPath} - provider "${providerID}" with ${written} models`)
 if (args.includes('--default')) log(`default model: ${providerID}/${DEFAULT_MODEL}`)
 if (args.includes('--remove')) warn(`provider "${providerID}" removed`)
