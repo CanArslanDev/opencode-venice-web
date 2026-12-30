@@ -21,6 +21,7 @@ import {
   parseJudgeVerdict,
   parseToolReply,
   preferAnswer,
+  refuseLookups,
   repeatAfterLoop,
   retryRequest,
   schemaLookup,
@@ -33,9 +34,11 @@ import {
   RequestError,
   requiredToolChoice,
   sseReader,
+  takeLookups,
   toVeniceRequest,
   withRetryReminder,
   writtenAfterNativeCall,
+  LOOKUP_GAVE_UP,
   NATIVE_CALL_REMINDER,
   NATIVE_LOOP_GAVE_UP,
 } from './emulate.mjs'
@@ -349,8 +352,11 @@ export function acceptsFallback(fallbackState, fallbackMessage, current, decisio
   return !!fallbackState?.terminal && !decision?.retry && preferAnswer(fallbackMessage, current)
 }
 
+/** How often one client request may ask Venice again just to hand out tool definitions. */
+const MAX_LOOKUPS = 2
+
 /**
- * Yields OpenAI chunks for one request.
+ * Yields OpenAI chunks for one request. `send` is replaced in tests.
  *
  * Reliability: an empty reply, prose instead of the envelope, an envelope that
  * cannot be read, a tool call the agent cannot execute, `status: continue`
@@ -399,6 +405,7 @@ export async function* openaiChunks(body, mapping, upstreamBody, signal, { send 
         return serverLoopMessage()
       }
       const parsed = parseToolReply(text)
+      if (mapping.deferred) parsed.lookups = takeLookups(parsed)
       for (const rename of inspectCalls(parsed, mapping.toolSchemas)) log(`  ~ tool name ${rename}`)
       if (writtenAfterNativeCall(parsed, collected)) {
         log(`  ~ answer written after ${collected.steps.size} venice step(s) of "Tool not found" (native calls: ${[...collected.nativeTools].join(', ')}), discarding it`)
@@ -406,43 +413,46 @@ export async function* openaiChunks(body, mapping, upstreamBody, signal, { send 
       }
       return parsed
     }
-    // Schema discovery stays inside this HTTP request. Keep the definitions on
-    // format retries and route changes, but never execute any of the lookups.
+    // Definitions left out of the prompt (toolCatalogue) are handed out inside
+    // this client request. They go into `baseRequest` too, so every later
+    // attempt of the turn, on either route, still has them.
     let baseRequest = mapping.request
-    const expanded = new Set()
+    const loaded = new Set()
     let lookups = 0
+    // the classic route silently drops the start of a prompt longer than this (§2d)
+    const classicLimit = MODELS[body.model].classicWindow ?? mapping.window
+    const fits = (request, target) => target.route !== 'classic' || classicPromptTokens(toClassicRequest(request)) <= classicLimit
+
+    /** Reads one upstream reply; when it needs definitions, sends them and reads the reply to that. */
     async function* read(stream, target, request) {
       for (;;) {
         const collected = yield* collectStream(stream, target, chunk, { stopServerLoop: true })
         const parsed = parse(collected.text, collected)
-        const lookup = schemaLookup(parsed, mapping.deferred, expanded)
-        if (!lookup || !collected.terminal) return { state: collected, message: parsed }
-        const { names, reminder } = lookup
-        if (++lookups > 2) throw new Error('Tool schema lookup limit reached before a tool call.')
-        const next = withRetryReminder(request, reminder)
-        if (target.route === 'classic') {
-          const model = MODELS[body.model]
-          const limit = model.classicWindow ?? model.window
-          if (limit && classicPromptTokens(toClassicRequest(next)) > limit) {
-            throw new Error('The requested tool definitions exceed the model context. Select a larger context or enable fewer tools.')
-          }
+        const lookup = schemaLookup(parsed, mapping.deferred, loaded)
+        const next = lookup && withRetryReminder(request, lookup.reminder)
+        let refused
+        if (lookup && lookups >= MAX_LOOKUPS) refused = 'no more definitions can be loaded now, call one of the tools you have'
+        else if (lookup && !fits(next, target)) refused = 'those definitions do not fit in what is left of the context, ask for fewer'
+        if (!lookup || refused) {
+          refuseLookups(parsed, mapping.toolSchemas, refused)
+          return { state: collected, message: parsed }
         }
-        log(`  ~ loading tool schemas: ${[...names].join(', ')}`)
+        lookups++
+        log(`  ~ loading tool definitions: ${lookup.names.join(', ')}`)
         const response = await send(next, target, signal)
         if (!response.ok) {
           await response.body?.cancel()
-          throw new Error(`Tool schema follow-up failed: HTTP ${response.status}`)
+          // isRateLimit() looks for the status in brackets
+          throw new Error(`Venice did not answer the request with the tool definitions (${response.status})`)
         }
-        for (const name of names) expanded.add(name)
-        toolTokens += countTokens(reminder)
-        baseRequest = request === baseRequest ? next : withRetryReminder(baseRequest, reminder)
+        for (const name of lookup.names) loaded.add(name)
+        toolTokens += countTokens(lookup.reminder)
+        baseRequest = request === baseRequest ? next : withRetryReminder(baseRequest, lookup.reminder)
         request = next
         stream = response.body
       }
     }
-    const first = yield* read(upstreamBody, mapping, baseRequest)
-    state = first.state
-    message = first.message
+    ;({ state, message } = yield* read(upstreamBody, mapping, baseRequest))
     const last = [...(body.messages ?? [])].reverse().find((item) => item.role !== 'system' && item.role !== 'developer')
     let judged = 0
     let formatRetries = 0
@@ -549,7 +559,8 @@ export async function* openaiChunks(body, mapping, upstreamBody, signal, { send 
 
     // every attempt looped: say so, without claiming the tools are broken
     if (message.serverLoop) message.content = NATIVE_LOOP_GAVE_UP
-    if (mapping.deferred && message.problems?.length) throw new Error(`Invalid tool calls: ${message.problems.join('; ')}`)
+    // every attempt only asked for definitions (refuseLookups)
+    else if (message.problems?.length && !message.tool_calls) message.content = LOOKUP_GAVE_UP
     // Never forward a blank assistant turn: it is invisible in the client.
     applyFallback(message, state.text)
   } else {
@@ -573,7 +584,7 @@ export async function* openaiChunks(body, mapping, upstreamBody, signal, { send 
     contentForUsage = message.content ?? ''
     if (message.tool_calls) {
       finish = 'tool_calls'
-      log(`  <- tools: ${message.tool_calls.map((call) => call.function.name).join(' | ')}`)
+      log(`  <- tools: ${message.tool_calls.map((call) => `${call.function.name}(${call.function.arguments.slice(0, 80)})`).join(' | ')}`)
       yield chunk({
         content: message.content || '',
         tool_calls: message.tool_calls.map((call, index) => ({ index, ...call })),
@@ -736,7 +747,8 @@ async function handleImageEdits(req, res) {
 
 async function handleChat(req, res) {
   const body = await readJson(req)
-  const mapping = toVeniceRequest(body)
+  // the window of the route the model takes now, which the live catalogue can change
+  const mapping = toVeniceRequest(body, { window: liveModel(body?.model, liveCatalogue(), chatRouteOverride)?.window })
   // a built-in model Venice now bills or dropped is never sent (catalogue.mjs)
   const refused = refusal(body.model, liveCatalogue())
   if (refused) throw new RequestError(refused, 'model_not_available')
@@ -764,7 +776,7 @@ async function handleChat(req, res) {
 
   const names = [...mapping.toolNames]
   log(
-    `-> ${body.model}${mapping.route === 'classic' ? ' (classic)' : ''} • ${body.messages?.length ?? 0} msgs • ${names.length} tools${names.length ? ` [${names.join(',')}]` : ''}${mapping.images.length ? ` • ${mapping.images.length} image(s)` : ''} • stream=${body.stream !== false}`,
+    `-> ${body.model}${mapping.route === 'classic' ? ' (classic)' : ''} • ${body.messages?.length ?? 0} msgs • ${names.length} tools${names.length ? ` [${names.join(',')}]` : ''}${mapping.deferred ? ` • ${mapping.deferred.size} by name only` : ''}${mapping.images.length ? ` • ${mapping.images.length} image(s)` : ''} • stream=${body.stream !== false}`,
   )
 
   const abort = new AbortController()

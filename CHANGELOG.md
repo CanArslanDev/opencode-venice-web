@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- **MCP tools work with OpenCode 2.** It puts them behind its Code Mode, which
+  the proxy hides because it confuses the models, so a connected server was
+  never called. When OpenCode 2 is installed, `venice-web-sync` now adds a
+  `venice-mcp` agent that lists MCP tools directly; select it together with a
+  `venice-web` model. `--agent-only` adds just the agent. Other agents and the
+  defaults stay as they are, OpenCode 1 needs no agent and keeps reading the
+  same config file, and `--remove` takes the agent out again.
+- **A long tool list leaves room for the conversation.** On models that read
+  about 32k tokens, MCP tools are sent by name and purpose once the tool list
+  takes more than a fifth of that, and the model asks for the definitions it
+  needs. `deepseek-v4-1-flash-free` and other models with a large window keep
+  getting the whole list. `usage.prompt_tokens` counts what is really sent.
+- **`venice-web-sync` keeps the permissions of `opencode.json`.** A file that
+  only you could read (`600`) became readable for everyone on every sync; a new
+  file is created private.
+
 ## 0.3.0 - 2026-12-19
 
 - **Updates install themselves.** The background service lists the release

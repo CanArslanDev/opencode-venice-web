@@ -23,6 +23,7 @@ src/lib/classic.mjs           classic chat route (every model the agent route do
 src/lib/imagegen.mjs          image generation/editing: agent instructions, image event reader (pure)
 src/lib/emulate.mjs           tool-call emulation: prompt, envelope parser, SSE reader, translation, retry heuristics
 src/lib/server.mjs            routing + live chunk translation (reasoning, keepalive) + retry logic
+src/lib/opencode.mjs          OpenCode 2: the `venice-mcp` agent that `sync` writes, and whether OpenCode 2 is installed
 src/lib/cookies.mjs           browser cookie reading: Chromium decryption (macOS Keychain / Linux secret-tool), plain Firefox cookies
 src/lib/update.mjs            update: newest release tag, candidate checks (project, version, loads), file copy, service restart; daily release watch, automatic install, idle gate
 src/update.mjs                update CLI (--check, --no-restart)
@@ -36,16 +37,18 @@ test/fixtures/real-replies.mjs  real broken model replies (anonymised); every sh
 test/curl.test.mjs            curl transport: helpers, TLS flags, and real curl against a local HTTPS server
 test/imagegen.test.mjs        image generation/editing: validation, instructions, event reader
 test/classic.test.mjs         classic route: request conversion, stream reader, served-model and compaction detection
-test/sync.test.mjs            sync: which proxy address is written or kept (runs the script on a temp config)
+test/sync.test.mjs            sync: which proxy address is written or kept, the `venice-mcp` agent per OpenCode version (runs the script on a temp config with a fake `opencode`)
 test/catalogue.test.mjs       live catalogue: parsing, refusals, route moves, /v1/models, sync against a fake proxy
 test/cookies.test.mjs         Firefox profile discovery and cookie reading on a temp HOME
 test/update.test.mjs          update: release tag choice, candidate checks, git checkouts refused, install into a temp dir
 test/tokens.test.mjs          prompt token estimate: images by pixel size, never base64 as text
 test/images.test.mjs          image input: data URLs, which images are sent, placement, multipart encoding
 test/server-loop.test.mjs     Venice tool-loop detection in collectStream (fake SSE)
+test/tool-lookup.test.mjs     long tool lists: which definitions are left out, `mcp_describe`, what reaches the client (fake upstream)
 test/request-errors.test.mjs  400s for malformed requests and unreadable images, tool_choice enforcement (incl. a local HTTP server)
 test/smoke.mjs                end-to-end check against a running proxy
 scripts/stress/               multilingual OpenCode stress tasks with their own verification (not in npm test)
+scripts/smoke-mcp.mjs         live MCP check: OpenCode 2, a private MCP server, a real model (not in npm test)
 docs/PROTOCOL.md              upstream protocol + why tools are emulated + measurements
 docs/TROUBLESHOOTING.md       user-facing problem solving
 skills/opencode-orchestrator/ Claude Code skill: Claude orchestrates `opencode run` workers (generic, no machine-specific data)
@@ -79,6 +82,8 @@ VENICE_WEB_DUMP=/tmp/req.json node src/proxy.mjs
 * OpenCode v2 plugins must `export default { id, setup|effect }` - the v1 "function returning hooks" shape (as used by `magpie-venice-web`) is **not** loaded. Hence this is a proxy, not a plugin.
 * The web endpoint ignores OpenAI `tools`; `clientTools` exists (`{name, description, inputSchema}`) but the model prefers Venice's own server tools. Tool calling is therefore emulated through a JSON envelope. Details and measured trade-offs: `docs/PROTOCOL.md` §4.
 * OpenCode's Code Mode system prompt says "the tools listed below cannot be called directly" - models read this as "tools are broken" and stop calling them. The proxy therefore filters `execute`/`search` out of the advertised tools and states plainly that the tools *are* called directly.
+* OpenCode 2 puts **MCP tools behind `execute`** too, so with that filter a Venice model never sees them. `sync` writes a `venice-mcp` agent that denies `execute` (`src/lib/opencode.mjs`). Write it only in OpenCode 1's shape (`agent`/`permission`): both versions read the same `opencode.json`, OpenCode 2 converts that shape, and OpenCode 1 does not start at all with OpenCode 2's `permissions` list in the file.
+* A tool list longer than a fifth of the model's window is shortened to names for MCP tools, and the model fetches definitions with `mcp_describe`. That tool exists only between the model and the proxy: `takeLookups()` takes it out right after parsing. A lookup that fails must never fail the turn or swallow a call to a real tool. `docs/PROTOCOL.md` §4.
 * Models imitate their own history: if an assistant turn is plain text, the next turn is plain text too. Assistant history is re-serialised into envelope form for that reason.
 * Models emit **several** envelopes per message, or prose plus an envelope. `JSON.parse` of the whole text loses the calls - `extractEnvelopes()` exists for this.
 * The format reminder appended as the *last user message* is the single biggest reliability lever (`1/4 → 4/4` in testing). A system reminder in the same place is much weaker.
@@ -109,6 +114,6 @@ VENICE_WEB_DUMP=/tmp/req.json node src/proxy.mjs
 1. `npm test`
 2. `node src/login.mjs` then `node test/smoke.mjs`
 3. `VENICE_WEB_PORT=3457 node src/proxy.mjs` and `node scripts/stress/run.mjs --base-url http://127.0.0.1:3457/v1` (runs real OpenCode sessions with auto-approved permissions in temp dirs)
-4. One real OpenCode session: list a directory, read a file, edit it, run a command.
+4. One real OpenCode session: list a directory, read a file, edit it, run a command. With OpenCode 2 on `PATH` also `node scripts/smoke-mcp.mjs` and `node scripts/smoke-mcp.mjs qwen3-5-35b-a3b` (whole list, shortened list).
 5. Re-run the failing-session scenario from `docs/PROTOCOL.md` §4 (prose-only model first turn) to confirm the retry still rescues it.
 6. `./install.sh` on a clean `$HOME` (or `$VENICE_WEB_INSTALL_DIR`) to confirm install/uninstall.

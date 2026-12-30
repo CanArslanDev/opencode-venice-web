@@ -1,6 +1,15 @@
 #!/usr/bin/env node
-// End-to-end test: OpenCode V2, a private stdio MCP server, and a signed-in
-// Venice Web proxy. No project files, user MCP servers or shell tools needed.
+/**
+ * MCP end to end: OpenCode 2 with the `venice-mcp` agent, a private stdio MCP
+ * server and a signed-in proxy. The model has to report a random code that only
+ * the server knows. Needs no project files, user MCP servers or shell tools.
+ *
+ *   node scripts/smoke-mcp.mjs [model] [base-url]
+ *
+ * The server's 41 tools are about 33,000 characters. A model that reads 240k
+ * tokens gets the whole list; one that reads 32k (qwen3-5-35b-a3b) gets names
+ * and has to ask for the definition (`mcp_describe`), so run it with both.
+ */
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -8,6 +17,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DEFAULT_MODEL } from '../src/lib/models.mjs'
+import { findOpenCode2 } from '../src/lib/opencode.mjs'
 
 function respond({ id, method, params }) {
   if (id == null) return
@@ -20,7 +30,6 @@ function respond({ id, method, params }) {
       description: 'Read the verification code for a color.',
       inputSchema: { type: 'object', properties: { color: { type: 'string' } }, required: ['color'] },
     }
-    // Large enough to exercise deferred schemas even with every built-in denied.
     const others = Array.from({ length: 40 }, (_, i) => ({
       name: `station_${i}`,
       description: `Read station ${i} weather.`,
@@ -44,6 +53,8 @@ if (process.argv[2] === '--stdio') {
     for (const line of lines) if (line.trim()) respond(JSON.parse(line))
   }
 } else {
+  const opencode = findOpenCode2()
+  if (!opencode) throw new Error('OpenCode 2 is not on PATH (npm install -g @opencode/cli)')
   const dir = mkdtempSync(path.join(tmpdir(), 'venice-mcp-'))
   const config = path.join(dir, 'opencode.json')
   const env = { PATH: process.env.PATH, HOME: dir, PWD: dir, OPENCODE_CONFIG: config }
@@ -62,7 +73,7 @@ if (process.argv[2] === '--stdio') {
     const model = `venice-web/${process.argv[2] ?? DEFAULT_MODEL}`
     const args = ['--standalone', 'run', '--agent', 'venice-mcp', '-m', model, '--title', 'MCP smoke',
       'Use the probe MCP server to look up the verification code for violet. Report the exact code.']
-    const run = spawnSync('opencode', args, { cwd: dir, env, encoding: 'utf8', timeout: 120_000 })
+    const run = spawnSync(opencode, args, { cwd: dir, env, encoding: 'utf8', timeout: 120_000 })
     if (run.error) throw run.error
     if (run.status !== 0) throw new Error(run.stderr || run.stdout)
     console.log(run.stdout)

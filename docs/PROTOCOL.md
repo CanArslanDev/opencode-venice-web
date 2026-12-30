@@ -196,13 +196,27 @@ So the proxy hides the tool machinery from Venice entirely and asks the model fo
 
 The proxy then emits real OpenAI `tool_calls` and, on the next turn, sends results back as a user message containing `{"tool_result": {"tool_call_id": …, "content": …}}`.
 
-### OpenCode V2 and MCP
+### MCP tools and long tool lists
 
-The `venice-mcp` primary agent denies `execute` with resource `*`. OpenCode then exposes MCP functions directly as `<server>_<tool>` and includes their schemas in the request. This preserves the wrapper filtering below. OpenCode owns the MCP connections and permission checks; the proxy only works with functions in the current request.
+**OpenCode 2 and `venice-mcp`.** OpenCode 1 lists MCP tools directly, named `<server>_<tool>`. OpenCode 2 puts them behind `execute` (Code Mode), which the proxy filters out ("Things that do not help" below), so a Venice model never learns that they exist. The `venice-mcp` agent (`src/lib/opencode.mjs`, written by `sync`) denies `execute`, and OpenCode 2 then lists MCP tools directly. Connections, permissions and calls stay with OpenCode; the proxy only sees more functions in the request.
 
-When the function list exceeds 24,000 characters, `toolCatalogue()` tries a compact representation. There is no origin field, so names containing `_` are candidates, including some non-MCP functions. The named `tool_choice`, the three most recent distinct such names and functions without `_` retain their full definitions. Other entries carry the exact name and a short description. If this saves no space or the client supplies its own `mcp_describe`, the full list stays in place.
+Without `execute`, OpenCode 2 also lists its own Code Mode tools, which `build` keeps hidden, so the agent denies those as well (2.6.7, no MCP server connected):
 
-`mcp_describe` with `{"names":["server_tool"]}` requests schemas internally. A direct attempt to call a deferred function also triggers discovery. `openaiChunks()` holds the entire batch, adds the selected definitions to a user reminder and asks for a fresh batch. Only the resulting real calls go to the client. A request can load up to four new schemas per round and two rounds in total. Retries reuse expanded definitions. No tool state is shared between requests. The prompt estimate counts the compact list and expanded definitions. `scripts/smoke-mcp.mjs` exercises the round trip with a temporary local MCP server.
+| Agent | Tools | Characters |
+| --- | --- | --- |
+| `build` | 12 | 13,250 |
+| `execute` denied and nothing else | 32 | 37,990 |
+| `venice-mcp` | 12 | 12,482 |
+
+`opencode_worktree_remove` stays: it goes by the permission for `edit`.
+
+The agent is written in OpenCode 1's shape (`agent` with `permission`). Both versions read the same `opencode.json`, and OpenCode 1 refuses to start when it finds OpenCode 2's `permissions` list there ("V2 permissions are not supported by OpenCode V1"), while OpenCode 2 converts the old shape (2026-12-30, 1.19.5 and 2.6.7).
+
+**Long lists.** The tool list is part of the system prompt and counts against what the model reads (§2d). Past a fifth of that window, `toolCatalogue()` lists MCP tools as `[name, purpose]` only. No request says where a tool comes from, so every name with an underscore counts as MCP, except the usual names of other agents' file and shell tools (`read_file`, `run_command`, ...). The tool a named `tool_choice` demands and the last three MCP tools called keep their definitions. Asking for a definition costs a whole generation, so the list stays complete when shortening it would save less than a quarter. With the measured windows it starts at about 25,000 characters for a 32k model (OpenCode 1 alone sends 21,000) and at 190,000 for `deepseek-v4-1-flash-free`, which in practice gets the whole list.
+
+**`mcp_describe`.** With a shortened list the model can call `mcp_describe` with `{"names":["server_tool"]}`, a tool that only exists between the model and the proxy. `openaiChunks()` answers it inside the same client request: the definitions go into a user reminder and the model is asked for the whole batch again, because nothing of it has run. A call to a tool the model has not seen the definition of is treated the same way. Two such rounds are allowed per request, and what was handed out stays in the prompt of every later retry. `takeLookups()` removes the calls right after parsing, so they cannot reach the client. A lookup that brings nothing (an unknown name, one that is defined already, a third round, or definitions that no longer fit the classic route's window) is retried with the reason, and if the model does nothing else the turn ends with `LOOKUP_GAVE_UP`. Calls to real tools are never held back for it: one that stays invalid after the retries goes to the client, as with a short list, and OpenCode tells the model what is missing. A client that has its own `mcp_describe` always gets the whole list.
+
+`scripts/smoke-mcp.mjs` runs the round trip with OpenCode 2, a private MCP server and a real model.
 
 ### Reliability measures
 
