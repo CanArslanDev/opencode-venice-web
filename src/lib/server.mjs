@@ -18,6 +18,7 @@ import {
   promptTokens,
   inspectCalls,
   judgeDecision,
+  notCalledNote,
   parseJudgeVerdict,
   parseToolReply,
   preferAnswer,
@@ -38,6 +39,7 @@ import {
   toVeniceRequest,
   withRetryReminder,
   writtenAfterNativeCall,
+  DEFINITIONS_SHARE,
   LOOKUP_GAVE_UP,
   NATIVE_CALL_REMINDER,
   NATIVE_LOOP_GAVE_UP,
@@ -390,6 +392,8 @@ export async function* openaiChunks(body, mapping, upstreamBody, signal, { send 
     // wrappers are hidden) cannot be demanded by name: any call meets it
     const demanded = requiredToolChoice(body)
     const required = typeof demanded === 'string' && !mapping.toolNames.has(demanded) ? true : demanded
+    // tools whose definition was handed out during this request (toolCatalogue)
+    const loaded = new Set()
     let attempt = 0
     const parse = (text, collected) => {
       // every attempt, not only the one that is kept: discarded retries are where
@@ -405,7 +409,7 @@ export async function* openaiChunks(body, mapping, upstreamBody, signal, { send 
         return serverLoopMessage()
       }
       const parsed = parseToolReply(text)
-      if (mapping.deferred) parsed.lookups = takeLookups(parsed, mapping.toolSchemas)
+      if (mapping.deferred) parsed.lookups = takeLookups(parsed, mapping, loaded)
       for (const rename of inspectCalls(parsed, mapping.toolSchemas)) log(`  ~ tool name ${rename}`)
       if (writtenAfterNativeCall(parsed, collected)) {
         log(`  ~ answer written after ${collected.steps.size} venice step(s) of "Tool not found" (native calls: ${[...collected.nativeTools].join(', ')}), discarding it`)
@@ -417,17 +421,21 @@ export async function* openaiChunks(body, mapping, upstreamBody, signal, { send 
     // this client request. They go into `baseRequest` too, so every later
     // attempt of the turn, on either route, still has them.
     let baseRequest = mapping.request
-    const loaded = new Set()
     let lookups = 0
-    // the classic route silently drops the start of a prompt longer than this (§2d)
+    // The classic route silently drops the start of a longer prompt. The windows
+    // are rounded down (32,000 where 34,000 tokens were read, §2d), so there is
+    // room for a definition or two past them. A prompt that is too long as it is
+    // must not make every call impossible either.
     const classicLimit = MODELS[body.model].classicWindow ?? mapping.window
-    const fits = (request, target) => target.route !== 'classic' || classicPromptTokens(toClassicRequest(request)) <= classicLimit
+    const size = (request) => classicPromptTokens(toClassicRequest(request))
+    const fits = (request, target) =>
+      target.route !== 'classic' || size(request) <= Math.max(classicLimit, size(mapping.request)) + classicLimit * DEFINITIONS_SHARE
 
     /**
      * Reads one upstream reply. When it needs definitions, asks again with them
-     * and reads the reply to that. The calls to real tools in a reply that was
-     * held back for this still count when asking again fails or brings nothing
-     * better, so a lookup can cost time but never a call.
+     * and reads the reply to that. The other calls in a reply that was held back
+     * for this still count when asking again fails or brings nothing better. A
+     * call that needs a definition itself never runs without it.
      */
     async function* read(stream, target, request) {
       let held = null
@@ -439,8 +447,8 @@ export async function* openaiChunks(body, mapping, upstreamBody, signal, { send 
           const lookup = schemaLookup(parsed, mapping.deferred, loaded)
           const next = lookup && withRetryReminder(request, lookup.reminder)
           let refused
-          if (lookup && lookups >= MAX_LOOKUPS) refused = 'no more definitions can be loaded now, call one of the tools you have'
-          else if (lookup && !fits(next, target)) refused = 'those definitions do not fit in what is left of the context, ask for fewer'
+          if (lookup && lookups >= MAX_LOOKUPS) refused = `${lookup.names.join(', ')}: no more definitions can be loaded now, call one of the tools you have`
+          else if (lookup && !fits(next, target)) refused = `${lookup.names.join(', ')}: the definition does not fit in what is left of the context, use fewer tools at once or go on without`
           if (!lookup || refused) {
             refuseLookups(parsed, mapping.toolSchemas, refused)
             return heldIsBetter() ? held : { state: collected, message: parsed }
@@ -573,8 +581,12 @@ export async function* openaiChunks(body, mapping, upstreamBody, signal, { send 
 
     // every attempt looped: say so, without claiming the tools are broken
     if (message.serverLoop) message.content = NATIVE_LOOP_GAVE_UP
-    // every attempt only asked for definitions (refuseLookups)
+    // no attempt got past a missing definition (refuseLookups)
     else if (message.problems?.length && !message.tool_calls) message.content = LOOKUP_GAVE_UP
+    else if (message.heldBack?.length) {
+      log(`  ~ going on without ${message.heldBack.join(', ')}, which needs its definition first`)
+      message.content = [message.content, notCalledNote(message.heldBack)].filter(Boolean).join('\n\n')
+    }
     // Never forward a blank assistant turn: it is invisible in the client.
     applyFallback(message, state.text)
   } else {

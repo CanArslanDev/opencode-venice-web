@@ -11,9 +11,10 @@
   same config file, and `--remove` takes the agent out again.
 - **A long tool list leaves room for the conversation.** On models that read
   about 32k tokens, MCP tools are sent by name and purpose once the tool list
-  takes more than a fifth of that, and the model asks for the definitions it
-  needs. `deepseek-v4-1-flash-free` and other models with a large window keep
-  getting the whole list. `usage.prompt_tokens` counts what is really sent.
+  takes more than a fifth of that, and the model gets the definition of a tool
+  before its first call to it runs. `deepseek-v4-1-flash-free` and other models
+  with a large window keep getting the whole list. `usage.prompt_tokens` counts
+  what is really sent.
 - **`venice-web-sync` keeps the permissions of `opencode.json`.** A file that
   only you could read (`600`) became readable for everyone on every sync; a new
   file is created private.

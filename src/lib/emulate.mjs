@@ -161,14 +161,15 @@ export function serverLoopMessage() {
  * "Tool not found" and offers nothing the client can execute. Such a reply is
  * the model reacting to errors the client never saw ("the tool layer is down"),
  * so it is retried, never forwarded. A reply that recovered with valid tool
- * calls is kept.
+ * calls, or with ones that only need a definition first, is kept.
  *
- * @param {{ tool_calls: unknown[]|null, problems?: string[] }} message parsed reply
+ * @param {{ tool_calls: unknown[]|null, heldBack?: string[], problems?: string[] }} message parsed reply
  * @param {{ steps: Set<string>, nativeTools: Set<string> }} collected stream state
  */
 export function writtenAfterNativeCall(message, collected) {
   const sawNative = (collected?.steps?.size ?? 0) > 0 || (collected?.nativeTools?.size ?? 0) > 0
-  return sawNative && (!message.tool_calls || (message.problems?.length ?? 0) > 0)
+  const offersCalls = !!message.tool_calls || !!message.heldBack?.length
+  return sawNative && (!offersCalls || (message.problems?.length ?? 0) > 0)
 }
 
 /**
@@ -449,17 +450,23 @@ const WRAPPER_TOOLS = new Set(['execute', 'search'])
  */
 const DESCRIBE = 'mcp_describe'
 
-/** How many recently called tools keep their definition in the prompt. */
-const RECENT_TOOLS = 3
+/**
+ * What share of the window definitions may take besides a shortened list: those
+ * of the tools called last, which stay in it, and those handed out when the
+ * context is full. The last `IN_USE_TOOLS` stay whatever their size.
+ */
+export const DEFINITIONS_SHARE = 1 / 20
+const IN_USE_TOOLS = 3
 
 /**
  * The tool list as it goes into the system prompt.
  *
  * MCP servers can bring dozens of tools, and the list counts against what the
  * model reads (`window`, in tokens). Past a fifth of that, MCP tools are listed
- * by name and purpose only, and the model asks for a definition when it needs
- * one (`DESCRIBE`). Asking costs a whole generation, so the list stays complete
- * when leaving definitions out would shorten it by less than a quarter.
+ * by name and purpose only, and the model gets a definition when it asks for it
+ * (`DESCRIBE`) or calls the tool (`takeLookups()`). That costs a whole
+ * generation, so the list stays complete when leaving definitions out would
+ * shorten it by less than a quarter.
  *
  * Nothing in a request says which tools come from MCP. OpenCode names them
  * `<server>_<tool>`, so a name with an underscore counts as one, except the
@@ -480,8 +487,13 @@ function toolCatalogue(tools, messages, choice, window) {
   }
   // newest first: a tool in use is likely to be called again
   const called = messages.flatMap((message) => (message.role === 'assistant' && Array.isArray(message.tool_calls) ? message.tool_calls : []))
-  const recent = new Set(called.map((call) => call?.function?.name).filter((name) => deferred.has(name)).reverse())
-  for (const name of [...recent].slice(0, RECENT_TOOLS)) deferred.delete(name)
+  const inUse = new Set(called.map((call) => call?.function?.name).filter((name) => deferred.has(name)).reverse())
+  let taken = 0
+  for (const [i, name] of [...inUse].entries()) {
+    if (i >= IN_USE_TOOLS && taken >= window * DEFINITIONS_SHARE) break
+    taken += countTokens(JSON.stringify(deferred.get(name)))
+    deferred.delete(name)
+  }
 
   const ready = functions.filter((fn) => !deferred.has(String(fn.name)))
   const index = [...deferred].map(([name, fn]) => [name, String(fn.description ?? '').replace(/\s+/g, ' ').slice(0, 100)])
@@ -492,55 +504,47 @@ To see their arguments, use {"name":"${DESCRIBE}","arguments":{"names":["exact n
 }
 
 /**
- * Takes the `mcp_describe` calls out of a parsed reply, so that nothing after
- * this can pass one on to the client, and returns the names they ask for, or
- * null when there is nothing to look up. The names count wherever they stand in
- * the arguments, and the tool's own name in any spelling (`MCP_Describe`,
- * `functions.mcp_describe`) that is not a tool of the client.
+ * Takes the calls out of a parsed reply that need a definition first, and
+ * returns the names of the tools, or null when there is nothing to look up:
  *
- * @param {Map<string, object>} schemas every tool of the request
+ * - `mcp_describe`, so that nothing after this can pass it on to the client.
+ *   The names count wherever they stand in the arguments, and the tool's own
+ *   name in any spelling (`MCP_Describe`, `functions.mcp_describe`) that is not
+ *   a tool of the client.
+ * - a call to a tool whose definition the model does not have in front of it.
+ *   Most models guess instead of asking (docs/PROTOCOL.md §4), and a guess with
+ *   the right argument names can still be wrong: `amount: 5` where the
+ *   definition says cents. `message.heldBack` names these tools.
+ *
+ * @param {{ toolSchemas: Map<string, object>, deferred: Map<string, object> }} mapping see `toVeniceRequest()`
+ * @param {Set<string>} loaded names whose definition the model has been given since
  */
-export function takeLookups(message, schemas) {
-  const isLookup = ({ function: { name } }) => !schemas.has(name) && name.toLowerCase().replace(/[^a-z]/g, '').endsWith('mcpdescribe')
-  if (!message.tool_calls?.some(isLookup)) return null
-  const asked = message.tool_calls.filter(isLookup).flatMap((call) => Object.values(Object(safeJson(call.function.arguments))).flat())
-  const calls = message.tool_calls.filter((call) => !isLookup(call))
+export function takeLookups(message, { toolSchemas, deferred }, loaded) {
+  const asks = ({ function: { name } }) => !toolSchemas.has(name) && name.toLowerCase().replace(/[^a-z]/g, '').endsWith('mcpdescribe')
+  const guesses = ({ function: { name } }) => deferred.has(name) && !loaded.has(name)
+  const all = message.tool_calls ?? []
+  const asked = all.filter(asks).flatMap((call) => Object.values(Object(safeJson(call.function.arguments))).flat())
+  message.heldBack = all.filter(guesses).map((call) => call.function.name)
+  const calls = all.filter((call) => !asks(call) && !guesses(call))
+  if (calls.length === all.length) return null
   message.tool_calls = calls.length ? calls : null
+  // the model means to go on, whatever status it gave a reply with a call in it
+  if (message.heldBack.length) message.status = 'continue'
   // a finished answer or a question to the user needs no definitions
-  const answered = !calls.length && message.content.trim() && ['done', 'ask'].includes(message.status)
-  return answered ? null : asked
+  else if (!calls.length && message.content.trim() && ['done', 'ask'].includes(message.status)) return null
+  return [...asked, ...message.heldBack]
 }
 
 /**
- * Whether a call to a tool the model has not seen the definition of can run as
- * it is: every argument exists and no required one is missing. A call without
- * arguments to a tool that takes some does not count, the model may not know
- * about them.
- */
-function fitsDefinition(call, fn) {
-  const args = safeJson(call.function.arguments)
-  const known = Object.keys(fn.parameters?.properties ?? {})
-  const required = Array.isArray(fn.parameters?.required) ? fn.parameters.required : []
-  if (!isPlainObject(args) || required.some((key) => !(key in args))) return false
-  const given = Object.keys(args)
-  return given.every((key) => known.includes(key)) && (given.length > 0 || known.length === 0)
-}
-
-/**
- * The definitions a reply needs before its calls can run: those it asked for
- * (`message.lookups`) and those of tools it called without having seen them,
- * unless the call is right anyway (it often is for a tool from the history).
- * None of its calls has run yet, so the reminder asks for all of them again.
+ * The definitions a reply needs (`message.lookups`) and has not been given yet.
+ * None of its calls has run, so the reminder asks for all of them again.
  *
  * @param {Map<string, object>|undefined} deferred definitions left out of the prompt
  * @param {Set<string>} loaded names whose definition the model has been given since
  * @returns {{ names: string[], reminder: string }|null}
  */
 export function schemaLookup(message, deferred, loaded) {
-  if (!deferred) return null
-  const unseen = (name) => deferred.has(name) && !loaded.has(name)
-  const guessed = (message.tool_calls ?? []).filter((call) => unseen(call.function.name) && !fitsDefinition(call, deferred.get(call.function.name)))
-  const names = [...new Set([...(message.lookups ?? []).filter(unseen), ...guessed.map((call) => call.function.name)])]
+  const names = [...new Set(message.lookups ?? [])].filter((name) => deferred.has(name) && !loaded.has(name))
   if (!names.length) return null
   const definitions = JSON.stringify(names.map((name) => deferred.get(name)))
   return {
@@ -550,32 +554,38 @@ export function schemaLookup(message, deferred, loaded) {
 }
 
 /**
- * Turns a reply that asked for definitions, gets none and says nothing else
- * into one to retry, with the reason. Without it the model would be told that
- * its reply was empty. A reply that also calls real tools goes on with those,
- * and a text without a status is judged like any other answer.
+ * Turns a reply that needed definitions, gets none and says nothing else into
+ * one to retry, with the reason. Without it the model would be told that its
+ * reply was empty. A reply with other calls goes on with those, and a text
+ * without a status is judged like any other answer.
  *
  * @param {Map<string, object>} schemas every tool of the request
- * @param {string} [reason] why known definitions are not sent
+ * @param {string} [refused] which known definitions are not sent, and why
  */
-export function refuseLookups(message, schemas, reason) {
+export function refuseLookups(message, schemas, refused) {
   if (!message.lookups || message.tool_calls) return
   if (message.content.trim() && message.status !== 'continue') return
   const unknown = message.lookups.filter((name) => !schemas.has(name))
-  let why = reason ?? 'you already have those definitions, call the tool itself'
-  if (unknown.length) why = `there is no tool named ${unknown.map((name) => JSON.stringify(name)).join(', ')}`
-  else if (!message.lookups.length) why = 'put the exact tool names in "names"'
+  let problem = refused ?? `${DESCRIBE}: you already have those definitions, call the tool itself`
+  if (unknown.length) problem = `${DESCRIBE}: there is no tool named ${unknown.map((name) => JSON.stringify(name)).join(', ')}`
+  else if (!message.lookups.length) problem = `${DESCRIBE}: put the exact tool names in "names"`
   message.content = ''
-  message.problems = [`${DESCRIBE}: ${why}`]
+  message.problems = [problem]
 }
 
 /**
- * Shown when every attempt of a turn only asked for definitions. Like
+ * Shown when no attempt of a turn got past a missing definition. Like
  * `NATIVE_LOOP_GAVE_UP` it lands in the history, so it must not say that the
  * tools are broken.
  */
 export const LOOKUP_GAVE_UP =
-  '(venice-web proxy: the model kept asking for tool definitions this turn instead of calling a tool. Your tools work. Send "continue" to try again.)'
+  '(venice-web proxy: this turn ended before the model had the tool definitions it needs. Your tools work. Send "continue" to try again.)'
+
+/**
+ * Added to a reply whose other calls go out without these. Neither the user nor
+ * the model would see it otherwise, and the model would take them for done.
+ */
+export const notCalledNote = (names) => `(venice-web proxy: not called yet: ${[...new Set(names)].join(', ')}. Send that again if it is still needed.)`
 
 /** Image types taken from a data URL. The proxy fetches nothing, so remote URLs stay text. */
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])

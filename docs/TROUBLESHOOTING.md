@@ -31,12 +31,14 @@ Symptom: the model says things like *"the tools are not available / Tool not fou
 
 OpenCode 2 puts MCP tools behind its Code Mode, which the proxy hides from the models. Select the `venice-mcp` agent, or set `"codemode": false` on the server (README, "MCP tools"). OpenCode 1 does not need either.
 
-The log shows what the model got: the tool list of the `->` line has to contain names like `context7_query-docs`. `• 45 by name only` on that line means the list was too long for the model's window, so it asks for the definitions it needs:
+The log shows what the model got: the tool list of the `->` line has to contain names like `context7_query-docs`. `• 45 by name only` on that line means the list was too long for the model's window. The proxy then hands out the definition of a tool when the model first calls it, before the call runs:
 
 ```
   ~ loading tool definitions: github_create_issue
   <- tools: github_create_issue({"title":"…"})
 ```
+
+A reply that ends with `(venice-web proxy: not called yet: github_create_issue. …)` went on with its other calls, because the extra round for that definition brought nothing usable. The model sees the note and can call the tool again.
 
 ## `401` / "refresh the cookies" / Cloudflare challenge
 
