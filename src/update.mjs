@@ -24,7 +24,7 @@ function main() {
     return
   }
 
-  const restart = hasService() && !args.includes('--no-restart')
+  const restart = !args.includes('--no-restart') && hasService()
   const result = update({ restart })
   if (!result.updated) {
     log(`not updated: ${result.reason}`)
@@ -32,7 +32,7 @@ function main() {
   }
   log(`updated venice-web ${result.from ?? 'unknown'} -> ${result.to}`)
   if (result.restarted) log('the background service was restarted')
-  else warn('restart the proxy yourself so the new code is loaded')
+  else warn(`a proxy that runs from ${installDir} has to be restarted to load the new code`)
   log(`if the release changed the model list, run: node ${path.join(installDir, 'src', 'sync.mjs')}`)
 }
 

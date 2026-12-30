@@ -11,6 +11,7 @@ import {
   checkLoads,
   checkReleases,
   compareVersions,
+  fastForward,
   fetchRelease,
   hasService,
   highestRelease,
@@ -26,6 +27,12 @@ import {
 } from '../src/lib/update.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
+
+// These tests commit, tag and merge in temporary repositories. Nothing of the
+// git setup around them may count: a signing key, a merge setting, or the
+// GIT_DIR of a hook, which would send the commits into that repository.
+for (const name of Object.keys(process.env)) if (name.startsWith('GIT_')) delete process.env[name]
+Object.assign(process.env, { GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' })
 
 const tmp = (prefix) => mkdtempSync(path.join(os.tmpdir(), prefix))
 const git = (dir, ...args) => execFileSync('git', ['-c', 'user.email=test@example.com', '-c', 'user.name=test', ...args], { cwd: dir, stdio: 'ignore' })
@@ -164,22 +171,84 @@ test('a checkout with its own commits, or a file in the way, is left as it was',
   writeFileSync(path.join(own, 'mine.txt'), 'mine\n')
   commit(own, 'mine')
   const blocked = cloneOf(t, remote)
-  writeFileSync(path.join(blocked, 'src', 'added.mjs'), '// not in git\n')
+  const ignored = cloneOf(t, remote)
+  writeFileSync(path.join(ignored, '.git', 'info', 'exclude'), 'added.mjs\n')
+  for (const checkout of [blocked, ignored]) writeFileSync(path.join(checkout, 'src', 'added.mjs'), '// not in git\n')
   release(remote, '0.3.0', { 'src/added.mjs': '// from the release\n' })
 
   for (const [checkout, why] of [
     [own, /could not fast-forward .* to v0\.3\.0: Not possible to fast-forward/],
     // the file is named, instead of git's last line, "Aborting"
     [blocked, /could not fast-forward .* untracked .* src\/added\.mjs$/],
+    [ignored, /could not fast-forward .* untracked .* src\/added\.mjs$/],
   ]) {
     const before = gitOutput(checkout, 'rev-parse', 'HEAD')
-    const result = update({ dir: checkout, repo: remote })
-    assert.equal(result.updated, false)
-    assert.match(result.reason, why)
+    assert.throws(() => update({ dir: checkout, repo: remote }), why)
     assert.equal(gitOutput(checkout, 'rev-parse', 'HEAD'), before)
     assert.equal(installedVersion(checkout), '0.2.0')
   }
-  assert.equal(readFileSync(path.join(blocked, 'src', 'added.mjs'), 'utf8'), '// not in git\n')
+  for (const checkout of [blocked, ignored]) assert.equal(readFileSync(path.join(checkout, 'src', 'added.mjs'), 'utf8'), '// not in git\n')
+})
+
+test('a checkout counts as updated only when it is at the release', (t) => {
+  const remote = repoWithReleases('0.2.0')
+  t.after(() => rmSync(remote, { recursive: true, force: true }))
+  const squash = cloneOf(t, remote)
+  const hook = cloneOf(t, remote)
+  const locked = cloneOf(t, remote)
+  release(remote, '0.3.0')
+  const newest = gitOutput(remote, 'rev-parse', 'HEAD')
+
+  // a squash in the user's settings would change the files and leave HEAD behind
+  git(squash, 'config', 'branch.main.mergeOptions', '--squash')
+  assert.equal(update({ dir: squash, repo: remote }).updated, true)
+  assert.equal(gitOutput(squash, 'rev-parse', 'HEAD'), newest)
+
+  // git sets GIT_DIR for hooks and aliases
+  process.env.GIT_DIR = path.join(hook, '.git')
+  try {
+    assert.equal(update({ dir: hook, repo: remote }).updated, true)
+  } finally {
+    delete process.env.GIT_DIR
+  }
+  assert.equal(gitOutput(hook, 'rev-parse', 'HEAD'), newest)
+  assert.equal(installedVersion(hook), '0.3.0')
+
+  // a fork with version numbers of its own is past the release already
+  const ahead = cloneOf(t, remote)
+  writeProject(ahead, '0.1.0')
+  commit(ahead, 'my version')
+  assert.throws(() => update({ dir: ahead, repo: remote }), /already has v0\.3\.0 in its history, although its package\.json says 0\.1\.0/)
+
+  // git writes the files first and moves the branch last
+  const lock = path.join(locked, '.git', 'refs', 'heads', 'main.lock')
+  writeFileSync(lock, '')
+  assert.throws(() => update({ dir: locked, repo: remote }), /cannot lock ref.* half-updated now: .* git reset --hard/)
+  rmSync(lock)
+  git(locked, 'reset', '--hard', '-q')
+  assert.equal(update({ dir: locked, repo: remote }).updated, true)
+})
+
+test('only the commit that was checked gets into a checkout, even when the tag moves', (t) => {
+  const remote = repoWithReleases('0.2.0')
+  t.after(() => rmSync(remote, { recursive: true, force: true }))
+  const [forward, sideways] = [cloneOf(t, remote), cloneOf(t, remote)]
+  release(remote, '0.3.0')
+  const checked = gitOutput(remote, 'rev-parse', 'HEAD')
+
+  writeFileSync(path.join(remote, 'late.txt'), 'not checked\n')
+  commit(remote, 'after the check')
+  git(remote, 'tag', '-f', 'v0.3.0')
+  fastForward(forward, 'v0.3.0', remote, checked)
+  assert.equal(gitOutput(forward, 'rev-parse', 'HEAD'), checked)
+
+  // moved to where the checked commit cannot be reached any more
+  git(remote, 'reset', '--hard', '-q', 'v0.2.0')
+  writeFileSync(path.join(remote, 'other.txt'), 'not checked\n')
+  commit(remote, 'instead of it')
+  git(remote, 'tag', '-f', 'v0.3.0')
+  assert.throws(() => fastForward(sideways, 'v0.3.0', remote, checked), /could not fast-forward/)
+  assert.equal(installedVersion(sideways), '0.2.0')
 })
 
 test('a release that does not pass the checks never reaches a checkout', (t) => {
@@ -382,7 +451,7 @@ test('the daily check updates the installed copy of a service, never a git check
 
   const look = async (dir) => {
     const seen = { said: [], restarts: 0 }
-    await watchReleases({ dir, repo: remote, log: (line) => seen.said.push(line), restart: () => seen.restarts++ })()
+    await watchReleases({ dir, repo: remote, mode: 'auto', log: (line) => seen.said.push(line), restart: () => seen.restarts++ })()
     return seen
   }
   const service = await look(install)

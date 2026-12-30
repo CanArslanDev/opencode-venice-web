@@ -72,9 +72,14 @@ export function compareVersions(a, b) {
   return 0
 }
 
+/** What git sets for hooks and aliases: started from one, every git command here would work on that repository. */
+const REPOSITORY_ENV = /^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|PREFIX)$/
+
 /** Runs git and returns what it printed. Its messages stay English, for `gitError()` and the log. */
-const git = (args, options = {}) =>
-  execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, LC_ALL: 'C' }, ...options }).trim()
+function git(args, options = {}) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !REPOSITORY_ENV.test(name)))
+  return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, LC_ALL: 'C' }, ...options }).trim()
+}
 
 /**
  * What went wrong in a failed git command: the first `fatal:` or `error:` line
@@ -201,22 +206,28 @@ export function checkForUpdate({ dir = installDir, repo = updateRepo } = {}) {
 }
 
 /**
- * Moves a git checkout to a release whose code passed the checks. Only ever a
- * fast-forward: a checkout with its own commits is left as it is, never merged
- * or rebased. The tag is fetched from the repository the release was listed in,
- * not from `origin`, which may be a fork that does not have it.
+ * Moves a git checkout to a release whose code passed the checks, or throws.
+ * Only ever a fast-forward: a checkout with its own commits is left as it is,
+ * never merged or rebased. The tag is fetched from the repository the release
+ * was listed in, not from `origin`, which may be a fork that does not have it.
  *
  * @param {string} commit the checked commit; merging it by hash means that
  *   nothing else can come in, even if the tag moved since
- * @returns {string} why the checkout could not be moved, or `''`
  */
-function fastForward(dir, tag, repo, commit) {
+export function fastForward(dir, tag, repo, commit) {
   try {
     git(['fetch', '--quiet', repo, `refs/tags/${tag}`], { cwd: dir })
-    git(['merge', '--ff-only', '--quiet', commit], { cwd: dir })
-    return ''
+    // by default git replaces a file it was told to ignore, and a squash set in
+    // the user's config would change the files without moving the checkout
+    git(['merge', '--ff-only', '--no-squash', '--no-overwrite-ignore', '--quiet', commit], { cwd: dir })
   } catch (error) {
-    return `could not fast-forward ${dir} to ${tag}: ${gitError(error)}`
+    // git looks for conflicts before it writes, so only a stale lock, missing
+    // permissions or a full disk can leave something behind
+    const half = installable(dir).ok ? '' : ' (the checkout is half-updated now: fix that, then run git reset --hard in it)'
+    throw new Error(`could not fast-forward ${dir} to ${tag}: ${gitError(error)}${half}`)
+  }
+  if (git(['rev-parse', 'HEAD'], { cwd: dir }) !== commit) {
+    throw new Error(`${dir} already has ${tag} in its history, although its package.json says ${installedVersion(dir)}`)
   }
 }
 
@@ -239,10 +250,8 @@ export function update({ dir = installDir, repo = updateRepo, restart = false } 
   try {
     const to = checkCandidate(fetched.dir, check.tag)
     checkLoads(fetched.dir)
-    if (isCheckout(dir)) {
-      const reason = fastForward(dir, check.tag, repo, git(['rev-parse', 'HEAD'], { cwd: fetched.dir }))
-      if (reason) return { updated: false, from: check.from, to, reason }
-    } else applyCandidate(fetched.dir, dir)
+    if (isCheckout(dir)) fastForward(dir, check.tag, repo, git(['rev-parse', 'HEAD'], { cwd: fetched.dir }))
+    else applyCandidate(fetched.dir, dir)
     return { updated: true, from: check.from, to, restarted: restart ? restartService() : false }
   } finally {
     fetched.cleanup()
@@ -403,15 +412,15 @@ export function installInBackground({ dir = installDir, repo = updateRepo } = {}
  *
  * @returns {(() => Promise<void>)|undefined} the check, for tests; nothing with `off`
  */
-export function watchReleases({ log = warn, restart = () => {}, dir = installDir, repo = updateRepo } = {}) {
-  if (updateMode === 'off') return
+export function watchReleases({ log = warn, restart = () => {}, dir = installDir, repo = updateRepo, mode = updateMode } = {}) {
+  if (mode === 'off') return
   let told = null
   let installing = false
   const run = async () => {
     if (installing) return
     const state = await checkReleases({ repo, dir })
     if (!state?.available) return
-    const auto = updateMode === 'auto' && runningAsService() && !isCheckout(dir)
+    const auto = mode === 'auto' && runningAsService() && !isCheckout(dir)
     if (auto) {
       installing = true
       const result = await installInBackground({ dir, repo })
