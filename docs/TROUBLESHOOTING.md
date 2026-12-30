@@ -38,7 +38,7 @@ The log shows what the model got: the tool list of the `->` line has to contain 
   <- tools: github_create_issue({"title":"…"})
 ```
 
-A reply that ends with `(venice-web proxy: not called yet: github_create_issue. …)` went on with its other calls because Venice did not answer that extra request. The model sees the note and can call the tool again.
+A reply that ends with `(venice-web proxy: not called yet: github_create_issue. …)` went on with its other calls, because the extra round for that definition brought nothing usable. The model sees the note and can call the tool again.
 
 ## `401` / "refresh the cookies" / Cloudflare challenge
 

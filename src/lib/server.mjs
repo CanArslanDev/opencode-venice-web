@@ -37,9 +37,9 @@ import {
   sseReader,
   takeLookups,
   toVeniceRequest,
-  withoutToolIndex,
   withRetryReminder,
   writtenAfterNativeCall,
+  DEFINITIONS_SHARE,
   LOOKUP_GAVE_UP,
   NATIVE_CALL_REMINDER,
   NATIVE_LOOP_GAVE_UP,
@@ -422,17 +422,14 @@ export async function* openaiChunks(body, mapping, upstreamBody, signal, { send 
     // attempt of the turn, on either route, still has them.
     let baseRequest = mapping.request
     let lookups = 0
-    // the classic route silently drops the start of a prompt longer than this
-    // (§2d), but one no longer than the request it follows loses nothing more
+    // The classic route silently drops the start of a longer prompt. The windows
+    // are rounded down (32,000 where 34,000 tokens were read, §2d), so there is
+    // room for a definition or two past them. A prompt that is too long as it is
+    // must not make every call impossible either.
     const classicLimit = MODELS[body.model].classicWindow ?? mapping.window
     const size = (request) => classicPromptTokens(toClassicRequest(request))
-    const fits = (next, request, target) => target.route !== 'classic' || size(next) <= Math.max(classicLimit, size(request))
-    // without room for the definitions the list of the other tools goes: the
-    // model has chosen, and the next client request has it again
-    const withDefinitions = (request, { reminder }, target) => {
-      const next = withRetryReminder(request, reminder)
-      return fits(next, request, target) ? next : withoutToolIndex(next, mapping.toolIndex)
-    }
+    const fits = (request, target) =>
+      target.route !== 'classic' || size(request) <= Math.max(classicLimit, size(mapping.request)) + classicLimit * DEFINITIONS_SHARE
 
     /**
      * Reads one upstream reply. When it needs definitions, asks again with them
@@ -448,10 +445,10 @@ export async function* openaiChunks(body, mapping, upstreamBody, signal, { send 
           const parsed = parse(collected.text, collected)
           const heldIsBetter = () => !!held && (!collected.terminal || preferAnswer(held.message, parsed))
           const lookup = schemaLookup(parsed, mapping.deferred, loaded)
-          const next = lookup && withDefinitions(request, lookup, target)
+          const next = lookup && withRetryReminder(request, lookup.reminder)
           let refused
           if (lookup && lookups >= MAX_LOOKUPS) refused = `${lookup.names.join(', ')}: no more definitions can be loaded now, call one of the tools you have`
-          else if (lookup && !fits(next, request, target)) refused = `${lookup.names.join(', ')}: the definition does not fit in what is left of the context, use fewer tools at once or go on without`
+          else if (lookup && !fits(next, target)) refused = `${lookup.names.join(', ')}: the definition does not fit in what is left of the context, use fewer tools at once or go on without`
           if (!lookup || refused) {
             refuseLookups(parsed, mapping.toolSchemas, refused)
             return heldIsBetter() ? held : { state: collected, message: parsed }
@@ -467,7 +464,7 @@ export async function* openaiChunks(body, mapping, upstreamBody, signal, { send 
           }
           for (const name of lookup.names) loaded.add(name)
           toolTokens += countTokens(lookup.reminder)
-          baseRequest = request === baseRequest ? next : withDefinitions(baseRequest, lookup, target)
+          baseRequest = request === baseRequest ? next : withRetryReminder(baseRequest, lookup.reminder)
           request = next
           stream = response.body
         }
@@ -587,7 +584,7 @@ export async function* openaiChunks(body, mapping, upstreamBody, signal, { send 
     // no attempt got past a missing definition (refuseLookups)
     else if (message.problems?.length && !message.tool_calls) message.content = LOOKUP_GAVE_UP
     else if (message.heldBack?.length) {
-      log(`  ~ going on without ${message.heldBack.join(', ')}: the model never got the definition`)
+      log(`  ~ going on without ${message.heldBack.join(', ')}, which needs its definition first`)
       message.content = [message.content, notCalledNote(message.heldBack)].filter(Boolean).join('\n\n')
     }
     // Never forward a blank assistant turn: it is invisible in the client.

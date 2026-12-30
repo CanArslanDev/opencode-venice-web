@@ -163,12 +163,12 @@ export function serverLoopMessage() {
  * so it is retried, never forwarded. A reply that recovered with valid tool
  * calls, or with ones that only need a definition first, is kept.
  *
- * @param {{ tool_calls: unknown[]|null, lookups?: string[]|null, problems?: string[] }} message parsed reply
+ * @param {{ tool_calls: unknown[]|null, heldBack?: string[], problems?: string[] }} message parsed reply
  * @param {{ steps: Set<string>, nativeTools: Set<string> }} collected stream state
  */
 export function writtenAfterNativeCall(message, collected) {
   const sawNative = (collected?.steps?.size ?? 0) > 0 || (collected?.nativeTools?.size ?? 0) > 0
-  const offersCalls = !!message.tool_calls || !!message.lookups?.length
+  const offersCalls = !!message.tool_calls || !!message.heldBack?.length
   return sawNative && (!offersCalls || (message.problems?.length ?? 0) > 0)
 }
 
@@ -450,8 +450,13 @@ const WRAPPER_TOOLS = new Set(['execute', 'search'])
  */
 const DESCRIBE = 'mcp_describe'
 
-/** What share of the window the definitions of tools in use take in a shortened list. */
-const IN_USE_SHARE = 1 / 20
+/**
+ * What share of the window definitions may take besides a shortened list: those
+ * of the tools called last, which stay in it, and those handed out when the
+ * context is full. The last `IN_USE_TOOLS` stay whatever their size.
+ */
+export const DEFINITIONS_SHARE = 1 / 20
+const IN_USE_TOOLS = 3
 
 /**
  * The tool list as it goes into the system prompt.
@@ -467,8 +472,7 @@ const IN_USE_SHARE = 1 / 20
  * `<server>_<tool>`, so a name with an underscore counts as one, except the
  * names other agents use for their file and shell tools (`TOOL_ALIASES`).
  *
- * @returns {{ text: string, deferred?: Map<string, object>, index?: string }}
- *   `deferred`: the definitions left out, by name; `index`: the part of `text` that lists those tools
+ * @returns {{ text: string, deferred?: Map<string, object> }} `deferred`: the definitions left out, by name
  */
 function toolCatalogue(tools, messages, choice, window) {
   const functions = tools.map((tool) => tool.function)
@@ -481,33 +485,22 @@ function toolCatalogue(tools, messages, choice, window) {
     const name = String(fn.name)
     if (name.includes('_') && name !== choice && !Object.hasOwn(TOOL_ALIASES, name)) deferred.set(name, fn)
   }
-  // a tool in use is likely to be called again, so the definitions of those
-  // called last stay, newest first, until they have taken their share
+  // newest first: a tool in use is likely to be called again
   const called = messages.flatMap((message) => (message.role === 'assistant' && Array.isArray(message.tool_calls) ? message.tool_calls : []))
   const inUse = new Set(called.map((call) => call?.function?.name).filter((name) => deferred.has(name)).reverse())
   let taken = 0
-  for (const name of inUse) {
-    if (taken >= window * IN_USE_SHARE) break
+  for (const [i, name] of [...inUse].entries()) {
+    if (i >= IN_USE_TOOLS && taken >= window * DEFINITIONS_SHARE) break
     taken += countTokens(JSON.stringify(deferred.get(name)))
     deferred.delete(name)
   }
 
   const ready = functions.filter((fn) => !deferred.has(String(fn.name)))
-  const others = [...deferred].map(([name, fn]) => [name, String(fn.description ?? '').replace(/\s+/g, ' ').slice(0, 100)])
-  const index = `
-More tools [exact name, purpose]: ${JSON.stringify(others)}
+  const index = [...deferred].map(([name, fn]) => [name, String(fn.description ?? '').replace(/\s+/g, ' ').slice(0, 100)])
+  const text = `${JSON.stringify(ready)}
+More tools [exact name, purpose]: ${JSON.stringify(index)}
 To see their arguments, use {"name":"${DESCRIBE}","arguments":{"names":["exact name"]}} in tool_calls first. Then call the actual tools directly by their exact names.`
-  const text = JSON.stringify(ready) + index
-  return text.length <= full.length * 0.75 ? { text, deferred, index } : { text: full }
-}
-
-/**
- * The request without the list of tools that are named only (`index` of
- * `toolCatalogue()`), which makes room for the definitions of some of them.
- */
-export function withoutToolIndex(request, index) {
-  const instructions = request.systemPrompt.instructions.replace(index, '')
-  return { ...request, systemPrompt: { ...request.systemPrompt, instructions } }
+  return text.length <= full.length * 0.75 ? { text, deferred } : { text: full }
 }
 
 /**
@@ -704,12 +697,11 @@ function safeJson(value) {
 /**
  * Builds the upstream request.
  *
- * `deferred` holds the tool definitions the prompt leaves out, if any,
- * `toolIndex` the text that lists those tools instead, and `toolTokens` what
- * the tool list in the prompt comes to (`toolCatalogue()`).
+ * `deferred` holds the tool definitions the prompt leaves out, if any, and
+ * `toolTokens` what the tool list in the prompt comes to (`toolCatalogue()`).
  *
  * @param {{ window?: number }} options how much of a prompt the model reads on its route, in tokens; the static table's value when left out
- * @returns {{ request: object, toolNames: Set<string>, toolSchemas: Map<string, object>, window: number, deferred?: Map<string, object>, toolIndex?: string, toolTokens: number, emulatedTools: boolean, images: {mediaId: string, mimeType: string, data: Buffer}[] }}
+ * @returns {{ request: object, toolNames: Set<string>, toolSchemas: Map<string, object>, window: number, deferred?: Map<string, object>, toolTokens: number, emulatedTools: boolean, images: {mediaId: string, mimeType: string, data: Buffer}[] }}
  */
 export function toVeniceRequest(body, { window } = {}) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new RequestError('the request body must be a JSON object')
@@ -831,7 +823,6 @@ export function toVeniceRequest(body, { window } = {}) {
     toolNames: names,
     window,
     deferred: catalogue.deferred,
-    toolIndex: catalogue.index,
     toolTokens: tools.length ? countTokens(catalogue.text) : 0,
     toolSchemas: new Map(tools.map((tool) => [tool.function.name, tool.function.parameters ?? {}])),
     emulatedTools: tools.length > 0,

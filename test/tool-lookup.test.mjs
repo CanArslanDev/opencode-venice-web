@@ -131,10 +131,10 @@ test('demanded, core and in-use tools keep their definitions', () => {
   for (const i of [0, 1, 2, 10]) assert.equal(deferred.has(`docs_find-${i}`), true, String(i))
   assert.match(sent.systemPrompt.instructions, /core-schema/)
 
-  // the one called last stays whatever its size, and leaves no room for another
+  // three of them whatever their size
   const large = after(...used, 'docs_huge')
   assert.match(large.request.systemPrompt.instructions, /huge: x/)
-  assert.equal(large.deferred.has('docs_find-9'), true)
+  assert.deepEqual([7, 8, 9].map((i) => large.deferred.has(`docs_find-${i}`)), [true, false, false])
 })
 
 test('a client with its own mcp_describe keeps it, and nothing is left out', async () => {
@@ -211,13 +211,19 @@ test('a text next to a call that has not run is not the answer, whatever its sta
 })
 
 test('a call that only needs a definition is kept after a hidden Venice step', async () => {
-  const body = request({ model: READS_240K })
-  const mapping = { ...toVeniceRequest(body, { window: 34000 }), route: 'agent' }
+  // after a tool result, where the judge would let a text end the turn
+  const messages = [request().messages[0], ...calledBefore('shell'), { role: 'tool', tool_call_id: 'c0', content: '42' }]
+  const body = request({ model: READS_240K, messages })
   // one that names no tool, so the reply goes on
   const step = events({ type: 'response.output_item.added', output_index: 1, item: { type: 'veniceai:tool_call_generation', id: 'step' } })
-  const { reminders, calls } = await answer(body, [{ stream: step + upstream.agent(JSON.stringify(calling(find(5)))) }, calling(find(5))], 'agent', mapping)
+  const after = (envelope) => answer(body, [{ stream: step + upstream.agent(JSON.stringify(envelope)) }, calling(find(5)), calling(find(5))], 'agent', { ...toVeniceRequest(body, { window: 34000 }), route: 'agent' })
+  const { reminders, calls } = await after(calling(find(5)))
   assert.match(reminders[0], /schema-5:/)
   assert.deepEqual(calls, [find(5)])
+  // a question for a definition is no such call, the text next to it is about "Tool not found"
+  const gaveUp = await after({ content: 'My tools are down.', tool_calls: [describe('unlisted')] })
+  assert.doesNotMatch(gaveUp.content, /tools are down/)
+  assert.deepEqual(gaveUp.calls, [find(5)])
 })
 
 test('any number of definitions can be asked for at once, in any shape', async () => {
@@ -385,30 +391,19 @@ test('an answer given after a refused lookup is kept', async () => {
   assert.equal(finish, 'stop')
 })
 
-test('in a full context the list of the other tools makes room for a definition', async () => {
-  // just under what the model reads, and past it already; called in the first reply, or only in a retry
+test('a full context still takes a definition or two', async () => {
+  // just under what the model reads, and past it already
   for (const tokens of [31_900, 34_000]) {
-    for (const first of [[], ['Let me think about that.']]) {
-      const { sent, calls } = await answer(filled(tokens), [...first, calling(find(5)), calling(find(5, {})), calling(find(5))])
-      const later = sent.slice(first.length)
-      assert.equal(later.length, 2)
-      for (const next of later) {
-        assert.match(JSON.stringify(next.messages), /schema-5:/)
-        assert.match(next.systemPrompt.instructions, /"name":"shell"/)
-        assert.doesNotMatch(next.systemPrompt.instructions, /More tools|docs_find/)
-      }
-      // no longer than the request before it, so nothing more of the conversation is lost
-      const before = first.length ? promptSize(sent[0]) : tokens
-      assert.ok(promptSize(later[0]) <= Math.max(32_000, before), String(tokens))
-      assert.deepEqual(calls, [find(5)])
-    }
+    const { sent, calls } = await answer(filled(tokens), [calling(find(5)), calling(find(5), find(6)), calling(find(5), find(6))])
+    assert.equal(sent.length, 2)
+    assert.match(JSON.stringify(sent[1].messages), /schema-5:.*schema-6:/)
+    assert.deepEqual(calls, [find(5), find(6)], String(tokens))
+    // no more than a twentieth past the window, or past what the client sent
+    assert.ok(promptSize(sent[1]) <= Math.max(32_000, tokens) + 1600, String(tokens))
   }
-  // with room to spare the list stays
-  const { sent } = await answer(filled(20_000), [calling(find(5)), calling(find(5))])
-  assert.match(sent[0].systemPrompt.instructions, /More tools/)
 })
 
-test('definitions that do not fit even so are refused without failing the turn', async () => {
+test('more definitions than fit are refused without failing the turn', async () => {
   const all = Array.from({ length: 32 }, (_, i) => `docs_find-${i}`)
   const { sent, reminders, calls } = await answer(filled(31_900), [calling(describe(...all)), calling(ls)])
   assert.equal(sent.length, 1)
