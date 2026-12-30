@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **The update command works in a git checkout.** `node src/update.mjs` used to
+  refuse a clone and point to `git pull`. It now checks the newest release the
+  same way as for an install and then fast-forwards the checkout to it, so the
+  branch and the history stay. A checkout with local changes or commits of its
+  own is left as it is, and automatic updates still never touch a checkout.
+
 ## 0.3.0 - 2026-12-19
 
 - **Updates install themselves.** The background service lists the release
