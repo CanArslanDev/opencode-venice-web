@@ -799,7 +799,7 @@ async function handleChat(req, res) {
     await answerChat(req, res, abort.signal)
   } catch (error) {
     if (!abort.signal.aborted) throw error
-    log('  <- the client closed the connection, stopped')
+    log('  <- stopped, the connection was closed')
   }
 }
 

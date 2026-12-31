@@ -16,7 +16,7 @@ tail -40 ~/.config/opencode/venice-web/proxy.log
 2026-01-01T00:00:02.000Z   <- tools: read({"path":"a.txt"})
 ```
 
-`<- the client closed the connection, stopped` is a chat that was cancelled in OpenCode, not an error.
+`<- stopped, the connection was closed` is a chat that was cancelled in OpenCode, not an error.
 
 ---
 
@@ -44,7 +44,7 @@ A reply that ends with `(venice-web proxy: not called yet: github_create_issue. 
 
 ## `401` / "refresh the cookies" / Cloudflare challenge
 
-The session has ended, was replaced by a fresh browser login, or Cloudflare decided to challenge your IP. Venice ends a session 7 days after the sign-in, so a new login about once a week is normal. Sign in to venice.ai in your browser, then:
+The session has ended, was replaced by a fresh browser login, or Cloudflare decided to challenge your IP. After an email or Google sign-in a session ends after 7 days, so a new login about once a week is normal. Sign in to venice.ai in your browser, then:
 
 ```sh
 node src/login.mjs           # re-read the cookie from the browser

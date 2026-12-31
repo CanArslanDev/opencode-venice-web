@@ -221,8 +221,11 @@ export async function refreshCatalogue() {
   return current
 }
 
-/** Reads the catalogue every `REFRESH_MS`, and right away unless `now` is false. */
-export function watchCatalogue({ now = true } = {}) {
-  if (now) refreshCatalogue()
-  setInterval(refreshCatalogue, REFRESH_MS).unref()
+/**
+ * Reads the catalogue now and every `REFRESH_MS`. Until a first read works (no
+ * login yet, no network yet) it is tried again after 1, 2, 4, ... minutes.
+ */
+export async function watchCatalogue(retryMs = 60_000) {
+  const read = await refreshCatalogue()
+  setTimeout(watchCatalogue, read ? REFRESH_MS : Math.min(retryMs, REFRESH_MS), retryMs * 2).unref()
 }

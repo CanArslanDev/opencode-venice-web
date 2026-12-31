@@ -31,6 +31,10 @@
 - **Cancelling a chat stops its Venice request.** The proxy did not notice that
   OpenCode had closed the connection, so a cancelled answer was still generated
   to the end in the background, retries included.
+- **A fresh install refuses billed models from the first minute.** The installer
+  starts the proxy before the sign-in, so the first look at Venice's catalogue
+  failed and the next one came 6 hours later. Until a first look works, the
+  proxy now tries again after 1, 2, 4, ... minutes.
 
 ## 0.3.0 - 2026-12-19
 

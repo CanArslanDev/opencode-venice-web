@@ -8,7 +8,7 @@
  * sign-ins have no Clerk session: they carry Venice's own
  * `__venice-auth.session-token` cookie instead and authenticate by cookie alone.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import {
@@ -25,17 +25,20 @@ import {
   transport,
 } from './config.mjs'
 import { curlFetch, findCurl, isCloudflareBlock, retryCloudflareBlock } from './curl.mjs'
-import { log } from './log.mjs'
+import { log, warn } from './log.mjs'
 
 const INFERENCE_PATH = '/api/inference/chat/agents/ad-hoc'
 /** Venice's own agent, which makes images; `paidImagesMode=block` keeps it on free models (docs/PROTOCOL.md §5b). */
 const AGENT_IMAGE_PATH = '/api/inference/chat/agents/venice?paidImagesMode=block'
 
 let state = null
-/** The session file's text as this process last read or wrote it. */
-let fileText = null
-let tokenFlight = null
-let attestation = null
+/** The login in the session file as this process last read or wrote it (`loginOf()`). */
+let fileLogin = null
+/** Why the session file cannot be used, as last logged. */
+let complaint = null
+/** Of each session: the token request that is running, and the last attestation. */
+const tokenFlights = new WeakMap()
+const attestations = new WeakMap()
 
 /** An upstream error that means "the user must sign in again". */
 export class SignInError extends Error {
@@ -135,64 +138,69 @@ export async function fetchWalletIdentity(veniceAuth, userAgent) {
   return { uid, email: data?.user?.email ?? '' }
 }
 
-/** The session in `text`, the content of the session file; throws when it is not a complete one. */
-export function readSession(text = readFileSync(sessionFile, 'utf8')) {
-  const data = JSON.parse(text)
-  if (!data.userAgent || (!data.client && !data.veniceAuth)) {
+/** The session in the session file; throws when it does not hold a complete one. */
+export function readSession() {
+  const data = JSON.parse(readFileSync(sessionFile, 'utf8'))
+  if (!data?.userAgent || (!data.client && !data.veniceAuth)) {
     throw new SignInError(`session file is incomplete (${sessionFile}); run the login command again`)
   }
   return data
 }
 
-/** Goes over to the session in `text`; when that is not a usable one, everything stays as it is. */
-function useSession(text) {
-  state = readSession(text)
-  fileText = text
-  // these belong to the session before
-  tokenFlight = null
-  attestation = null
+/** A session without its token, which is new every minute: two that differ here are two logins. */
+const loginOf = ({ access, expires, ...login }) => JSON.stringify(login)
+
+function useSession(session) {
+  state = session
+  fileLogin = loginOf(session)
 }
 
 /**
- * Whether the session file holds something this process did not put there: a new
- * login, or a file copied in from another computer. A usable one is taken over.
- * Checked and saved without an `await` in between, so no other request of this
- * process can get in the middle.
+ * Whether someone else put a login into the session file since this process last
+ * read or wrote it: `login.mjs`, or a file copied from another computer. It is
+ * taken over. A file that cannot be used counts as well, it may be a copy that
+ * is still being written: the session in memory goes on, and the file is left alone.
  */
 function sessionReplaced() {
-  let text
+  let session
   try {
-    text = readFileSync(sessionFile, 'utf8')
+    session = readSession()
   } catch (error) {
     // a deleted file is written again
-    return error.code !== 'ENOENT'
+    if (error.code === 'ENOENT') return false
+    // the message of a SyntaxError can quote the file, and with it the cookie
+    const reason = error instanceof SyntaxError ? 'it is not valid JSON' : error.message
+    if (reason !== complaint) warn(`the new session file cannot be used (${reason}), going on with the session before it`)
+    complaint = reason
+    return true
   }
-  if (text === fileText) return false
-  try {
-    useSession(text)
-    log(`the session file was replaced, going on as ${state.email || state.uid || 'unknown'}`)
-  } catch {
-    // half written or broken: go on with the session in memory and look again next time
-  }
+  complaint = null
+  if (loginOf(session) === fileLogin) return false
+  useSession(session)
+  log(`new login in the session file, going on as ${session.email || session.uid || 'unknown'}`)
   return true
 }
 
-/** The session in use. A new login counts from the next call on, without a restart. */
+/**
+ * The session in use. A new login counts from the next call on, without a
+ * restart, so a request that needs the session more than once passes it along.
+ */
 export async function loadSession({ force = false } = {}) {
-  if (force || !state) useSession(readFileSync(sessionFile, 'utf8'))
+  if (force || !state) useSession(readSession())
   else sessionReplaced()
   return state
 }
 
-/** Stores the session in use, unless a new login came in meanwhile: that one stays. */
-export async function saveSession() {
-  if (sessionReplaced()) return
-  const text = JSON.stringify(state, null, 1)
+/** Stores `session`, unless a new login has taken its place. */
+function saveSession(session) {
+  if (session !== state) return
   const tmp = `${sessionFile}.${randomUUID()}.tmp`
   mkdirSync(path.dirname(sessionFile), { recursive: true })
-  writeFileSync(tmp, text, { mode: 0o600 })
+  writeFileSync(tmp, JSON.stringify(session, null, 1), { mode: 0o600 })
+  // looked at last: a login between this and the rename would be lost
+  if (sessionReplaced()) return rmSync(tmp, { force: true })
   renameSync(tmp, sessionFile)
-  fileText = text
+  fileLogin = loginOf(session)
 }
 
 /** Only venice.ai and its Clerk backend are ever contacted. */
@@ -209,13 +217,13 @@ export function transportFor(url) {
 }
 
 /**
- * Fetch with the headers the Venice web app sends. Only the session cookie(s)
- * are sent, so Cloudflare's `cf_clearance` (which is bound to the browser)
- * cannot invalidate the session.
+ * Fetch with the headers the Venice web app sends, as `session` (the one in use
+ * when not given). Only the session cookie(s) are sent, so Cloudflare's
+ * `cf_clearance` (which is bound to the browser) cannot invalidate the session.
  */
-export async function veneziaFetch(url, init = {}) {
+export async function veneziaFetch(url, { session, ...init } = {}) {
   assertDestination(url)
-  const session = await loadSession()
+  session ??= await loadSession()
   const signal = init.signal ?? AbortSignal.timeout(requestTimeoutMs)
   const client = transportFor(url)
 
@@ -232,7 +240,7 @@ export async function veneziaFetch(url, init = {}) {
         : await fetch(url, { ...init, headers, redirect: 'error', signal })
 
     // Clerk rotates __client while it is used; keep the newer value.
-    if (captureRotatedCookies(session, response.headers)) await saveSession()
+    if (captureRotatedCookies(session, response.headers)) saveSession(session)
     return response
   }
 
@@ -263,7 +271,7 @@ async function ensureSessionIdentity(session) {
     if (identity.email) session.email = identity.email
     return session
   }
-  const response = await veneziaFetch(`${clerkBase}/v1/client${clerkVersion}`)
+  const response = await veneziaFetch(`${clerkBase}/v1/client${clerkVersion}`, { session })
   if (!response.ok) throw new SignInError(`Clerk rejected the stored session (HTTP ${response.status})`)
   const data = await response.json()
   const sessions = (data.response?.sessions ?? data.client?.sessions ?? []).filter((item) => item.status === 'active')
@@ -278,15 +286,17 @@ async function ensureSessionIdentity(session) {
 }
 
 /**
- * Mints (or reuses) a Clerk session JWT. Single-flight: concurrent requests of
- * one session wait for the same token instead of minting several.
+ * Mints (or reuses) a Clerk session JWT for `session` (the one in use when not
+ * given). Single-flight: concurrent requests of one session wait for the same
+ * token instead of minting several.
  */
-export async function mintToken({ force = false } = {}) {
-  const session = await loadSession()
+export async function mintToken({ force = false, session } = {}) {
+  session ??= await loadSession()
   // Wallet sessions authenticate by cookie alone; there is no Clerk JWT to mint.
   if (isWalletSession(session)) return null
   if (!force && session.access && session.expires > Date.now() + tokenRefreshSkewMs) return session.access
-  if (tokenFlight) return tokenFlight
+  const running = tokenFlights.get(session)
+  if (running) return running
 
   const flight = (async () => {
     try {
@@ -295,6 +305,7 @@ export async function mintToken({ force = false } = {}) {
         const response = await veneziaFetch(
           `${clerkBase}/v1/client/sessions/${encodeURIComponent(session.sessionId)}/tokens${clerkVersion}`,
           {
+            session,
             method: 'POST',
             headers: { 'content-type': 'application/x-www-form-urlencoded' },
             body: 'organization_id=&tab_state=focused&force_origin=true',
@@ -312,23 +323,24 @@ export async function mintToken({ force = false } = {}) {
         }
         session.access = jwt
         session.expires = claims.exp * 1000
-        await saveSession()
+        saveSession(session)
         return jwt
       }
       throw new Error('could not mint a Venice session token')
     } finally {
-      // a new login may have its own by now
-      if (tokenFlight === flight) tokenFlight = null
+      tokenFlights.delete(session)
     }
   })()
-  tokenFlight = flight
+  tokenFlights.set(session, flight)
   return flight
 }
 
 /** Some inference requests carry a short-lived client attestation token. */
-async function attestationToken(headers) {
-  if (attestation && attestation.expires > Date.now()) return attestation.value
+async function attestationToken(headers, session) {
+  const cached = attestations.get(session)
+  if (cached && cached.expires > Date.now()) return cached.value
   const response = await veneziaFetch(`${apiBase}/api/app/user/client_attestation/mint`, {
+    session,
     method: 'POST',
     headers: { ...headers, 'content-type': 'application/json' },
     body: JSON.stringify({ env: {} }),
@@ -336,7 +348,7 @@ async function attestationToken(headers) {
   if (!response.ok) return null
   const data = await response.json().catch(() => null)
   if (!data?.token) return null
-  attestation = { value: data.token, expires: Date.now() + attestationTtlMs }
+  attestations.set(session, { value: data.token, expires: Date.now() + attestationTtlMs })
   return data.token
 }
 
@@ -359,7 +371,6 @@ export async function multipartBody(form) {
  * image in its own `media.<media_id>` field (docs/PROTOCOL.md §2b).
  */
 export async function upstreamChat(body, route = INFERENCE_PATH, signal, files = []) {
-  const session = await loadSession()
   const timeout = signal ? AbortSignal.any([signal, AbortSignal.timeout(requestTimeoutMs)]) : AbortSignal.timeout(requestTimeoutMs)
 
   let payload = JSON.stringify(body)
@@ -372,7 +383,9 @@ export async function upstreamChat(body, route = INFERENCE_PATH, signal, files =
   }
 
   for (let attempt = 0; attempt < 2; attempt++) {
-    const access = await mintToken({ force: attempt > 0 })
+    // cookie, token and attestation have to be of the same session, also when a login comes in halfway
+    const session = await loadSession()
+    const access = await mintToken({ force: attempt > 0, session })
     const headers = {
       // Wallet sessions have no Clerk JWT; the session cookie (sent by veneziaFetch) is the credential.
       ...(access ? { authorization: `Bearer ${access}` } : {}),
@@ -383,10 +396,11 @@ export async function upstreamChat(body, route = INFERENCE_PATH, signal, files =
       'x-venice-request-timestamp-ms': String(Date.now()),
     }
     if (route.startsWith('/api/inference/')) {
-      const token = await attestationToken(headers)
+      const token = await attestationToken(headers, session)
       if (token) headers['x-venice-client-attestation'] = token
     }
     const response = await veneziaFetch(apiBase + route, {
+      session,
       method: 'POST',
       headers,
       body: payload,

@@ -93,7 +93,7 @@ for (const [name, count, ...request] of [
     await until(() => !running(pid), 'the end of the Venice request')
     assert.equal(requests().length, before + count)
     // a cancelled chat is not an error
-    assert.match(logged.calls.at(-1).arguments.join(' '), /the client closed the connection, stopped/)
+    assert.match(logged.calls.at(-1).arguments.join(' '), /stopped, the connection was closed/)
     assert.equal(warned.callCount(), 0)
   })
 }
