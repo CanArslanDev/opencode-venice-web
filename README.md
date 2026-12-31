@@ -114,7 +114,7 @@ The proxy exposes:
 | `GET /health` | liveness + signed-in account |
 | `GET /v1/models` | the free web catalogue |
 | `POST /v1/chat/completions` | streaming and non-streaming chat, with tool emulation |
-| `POST /reload` | drop cached token/attestation (after re-login) |
+| `POST /reload` | read the session file again (a new login is noticed without it) |
 
 Full details, including the exact request/response shapes and the tool-emulation protocol, are in [docs/PROTOCOL.md](docs/PROTOCOL.md).
 

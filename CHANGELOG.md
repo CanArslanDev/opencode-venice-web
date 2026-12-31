@@ -23,6 +23,18 @@
   same way as for an install and then fast-forwards the checkout to it, so the
   branch and the history stay. A checkout with local changes or commits of its
   own is left as it is, and automatic updates still never touch a checkout.
+- **A new login works without a restart.** A running proxy kept the old session
+  in memory and soon wrote it back over the one `venice-web-login` had just
+  stored, so the login was lost unless the service was restarted first. It now
+  looks at the session file before every request, takes over a new login (or a
+  file copied from another computer) and never writes over one.
+- **Cancelling a chat stops its Venice request.** The proxy did not notice that
+  OpenCode had closed the connection, so a cancelled answer was still generated
+  to the end in the background, retries included.
+- **A fresh install knows billed models right after the sign-in.** The installer
+  starts the proxy before the sign-in, so the first look at Venice's catalogue
+  failed and the next one came 6 hours later. The proxy now looks as soon as
+  there is a session, and again after 1, 2, 4, ... minutes while that fails.
 
 ## 0.3.0 - 2026-12-19
 
