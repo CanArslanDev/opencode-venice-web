@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-12-31
 
 - **MCP tools work with OpenCode 2.** It puts them behind its Code Mode, which
   the proxy hides because it confuses the models, so a connected server was
