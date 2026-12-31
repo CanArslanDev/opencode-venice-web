@@ -223,7 +223,7 @@ export async function refreshCatalogue() {
 
 /**
  * Reads the catalogue now and every `REFRESH_MS`. Until a first read works (no
- * login yet, no network yet) it is tried again after 1, 2, 4, ... minutes.
+ * network yet, for one) it is tried again after 1, 2, 4, ... minutes.
  */
 export async function watchCatalogue(retryMs = 60_000) {
   const read = await refreshCatalogue()

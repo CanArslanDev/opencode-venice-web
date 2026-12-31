@@ -16,7 +16,7 @@ tail -40 ~/.config/opencode/venice-web/proxy.log
 2026-01-01T00:00:02.000Z   <- tools: read({"path":"a.txt"})
 ```
 
-`<- stopped, the connection was closed` is a chat that was cancelled in OpenCode, not an error.
+`<- stopped, the connection was closed` is a chat that was cancelled in OpenCode, or, rarely, one that stayed without an answer for longer than `VENICE_WEB_TIMEOUT` (15 minutes).
 
 ---
 

@@ -2,9 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createServer as createHttpServer } from 'node:http'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import {
   CLASSIC_FALLBACK_WINDOW,
@@ -17,6 +18,7 @@ import {
   routeOf,
   setLiveCatalogue,
   unmeasured,
+  upstreamId,
   withSummary,
 } from '../src/lib/catalogue.mjs'
 import { DEFAULT_MODEL, MODELS } from '../src/lib/models.mjs'
@@ -192,4 +194,42 @@ test('sync leaves out what the running proxy refuses', async (t) => {
   assert.equal(Object.keys(models).length, Object.keys(MODELS).length - 1)
   assert.equal(models[DEFAULT_MODEL].limit.context, MODELS[DEFAULT_MODEL].classicWindow)
   assert.match(output, /no longer free on Venice: qwen3-6-27b/)
+})
+
+test('a proxy that starts before the first login reads the catalogue right after it', { timeout: 20_000 }, async (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'catalogue-login-'))
+  const session = path.join(dir, 'session.json')
+  // stands in for curl: every answer is a catalogue in which one model uses credits
+  writeFileSync(path.join(dir, 'answer'), JSON.stringify(appModels({ free: Object.keys(MODELS).map(upstreamId).filter((id) => id !== 'qwen3-6-27b'), paid: ['qwen3-6-27b'] })))
+  writeFileSync(path.join(dir, 'curl'), `#!/bin/sh
+[ "$1" = --version ] && { echo "curl 8.7.1 (fake) LibreSSL"; exit 0; }
+printf 'HTTP/1.1 200 OK\\r\\ncontent-type: application/json\\r\\n\\r\\n'
+cat '${path.join(dir, 'answer')}'
+`)
+  chmodSync(path.join(dir, 'curl'), 0o755)
+  const spare = createHttpServer()
+  await new Promise((resolve) => spare.listen(0, '127.0.0.1', resolve))
+  const { port } = spare.address()
+  await new Promise((resolve) => spare.close(resolve))
+  const env = { ...process.env, TMPDIR: dir, VENICE_WEB_CONFIG_DIR: dir, VENICE_WEB_SESSION: session, VENICE_WEB_CURL: path.join(dir, 'curl'), VENICE_WEB_PORT: String(port), VENICE_WEB_UPDATE: 'off' }
+  const proxy = spawn(process.execPath, [fileURLToPath(new URL('../src/proxy.mjs', import.meta.url))], { env, stdio: 'ignore' })
+  t.after(() => {
+    proxy.kill('SIGKILL')
+    rmSync(dir, { recursive: true, force: true })
+  })
+  /** The first health answer that is `ready`, waited for at most 5 seconds. */
+  const health = async (ready) => {
+    for (let i = 0; i < 100; i++, await sleep(50)) {
+      const state = await fetch(`http://127.0.0.1:${port}/health`).then((response) => response.json(), () => null)
+      if (state && ready(state)) return state
+    }
+    assert.fail('the proxy did not get there within 5 seconds')
+  }
+  const before = await health(() => true)
+  assert.deepEqual([before.ok, before.catalogue.checked], [false, null])
+  // signing in takes longer than the proxy's first look for a session
+  await sleep(2_500)
+  writeFileSync(session, JSON.stringify({ authType: 'venice-auth', userAgent: 'UA', veniceAuth: 'tok', uid: 'u', email: '' }))
+  const { catalogue } = await health((state) => state.catalogue.checked)
+  assert.deepEqual(catalogue.refused, ['qwen3-6-27b'])
 })

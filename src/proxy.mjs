@@ -67,7 +67,11 @@ http.listen(port, host, async () => {
   if (!session) {
     warn(`no usable session yet - sign in with: node ${loginCmd}  (or run the login command)`)
     // the installer starts the service first and signs in after that
-    setTimeout(watchCatalogue, 60_000).unref()
+    const signedIn = setInterval(async () => {
+      if (!(await loadSession().catch(() => null))) return
+      clearInterval(signedIn)
+      watchCatalogue()
+    }, 2_000).unref()
     return
   }
   log(`account: ${session.email || session.uid || 'unknown'} (UA: ${session.userAgent.slice(0, 40)}…)`)

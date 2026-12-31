@@ -172,9 +172,15 @@ test('the tokens another proxy stores in the same file are not a login', async (
   login(fromTheOther)
   assert.equal(await loadSession(), session)
   assert.equal(logged.callCount(), 0)
-  // so a cookie rotated for this proxy is not lost to them either
+  // but as good as an own one while they last
+  login({ ...clerk('ada'), access: 'its next token', expires: Date.now() + 60_000 })
+  assert.equal(await mintToken(), 'its next token')
+  assert.deepEqual(asked, [])
+  login({ ...clerk('ada'), access: 'its first token', expires: 1 })
+  assert.equal(await mintToken(), 'its next token')
+  // and a cookie rotated for this proxy is not lost to them
   rotate = 'cookie-ada-rotated'
-  await mintToken()
+  await mintToken({ force: true })
   assert.equal(stored().client, 'cookie-ada-rotated')
 })
 

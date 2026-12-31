@@ -175,7 +175,11 @@ function sessionReplaced() {
     return true
   }
   complaint = null
-  if (loginOf(session) === fileLogin) return false
+  if (loginOf(session) === fileLogin) {
+    // a newer token for the same login, from `login.mjs` or another proxy, is as good as an own one
+    if (session.expires > (state.expires ?? 0)) Object.assign(state, { access: session.access, expires: session.expires })
+    return false
+  }
   useSession(session)
   log(`new login in the session file, going on as ${session.email || session.uid || 'unknown'}`)
   return true
