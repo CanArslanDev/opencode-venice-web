@@ -8,7 +8,7 @@
  * sign-ins have no Clerk session: they carry Venice's own
  * `__venice-auth.session-token` cookie instead and authenticate by cookie alone.
  */
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import {
@@ -25,12 +25,15 @@ import {
   transport,
 } from './config.mjs'
 import { curlFetch, findCurl, isCloudflareBlock, retryCloudflareBlock } from './curl.mjs'
+import { log } from './log.mjs'
 
 const INFERENCE_PATH = '/api/inference/chat/agents/ad-hoc'
 /** Venice's own agent, which makes images; `paidImagesMode=block` keeps it on free models (docs/PROTOCOL.md §5b). */
 const AGENT_IMAGE_PATH = '/api/inference/chat/agents/venice?paidImagesMode=block'
 
 let state = null
+/** The session file's text as this process last read or wrote it. */
+let fileText = null
 let tokenFlight = null
 let attestation = null
 
@@ -132,32 +135,64 @@ export async function fetchWalletIdentity(veniceAuth, userAgent) {
   return { uid, email: data?.user?.email ?? '' }
 }
 
-export async function readSession() {
-  const raw = await readFile(sessionFile, 'utf8')
-  const data = JSON.parse(raw)
+/** The session in `text`, the content of the session file; throws when it is not a complete one. */
+export function readSession(text = readFileSync(sessionFile, 'utf8')) {
+  const data = JSON.parse(text)
   if (!data.userAgent || (!data.client && !data.veniceAuth)) {
     throw new SignInError(`session file is incomplete (${sessionFile}); run the login command again`)
   }
   return data
 }
 
+/** Goes over to the session in `text`; when that is not a usable one, everything stays as it is. */
+function useSession(text) {
+  state = readSession(text)
+  fileText = text
+  // these belong to the session before
+  tokenFlight = null
+  attestation = null
+}
+
+/**
+ * Whether the session file holds something this process did not put there: a new
+ * login, or a file copied in from another computer. A usable one is taken over.
+ * Checked and saved without an `await` in between, so no other request of this
+ * process can get in the middle.
+ */
+function sessionReplaced() {
+  let text
+  try {
+    text = readFileSync(sessionFile, 'utf8')
+  } catch (error) {
+    // a deleted file is written again
+    return error.code !== 'ENOENT'
+  }
+  if (text === fileText) return false
+  try {
+    useSession(text)
+    log(`the session file was replaced, going on as ${state.email || state.uid || 'unknown'}`)
+  } catch {
+    // half written or broken: go on with the session in memory and look again next time
+  }
+  return true
+}
+
+/** The session in use. A new login counts from the next call on, without a restart. */
 export async function loadSession({ force = false } = {}) {
-  if (state && !force) return state
-  state = await readSession()
+  if (force || !state) useSession(readFileSync(sessionFile, 'utf8'))
+  else sessionReplaced()
   return state
 }
 
+/** Stores the session in use, unless a new login came in meanwhile: that one stays. */
 export async function saveSession() {
+  if (sessionReplaced()) return
+  const text = JSON.stringify(state, null, 1)
   const tmp = `${sessionFile}.${randomUUID()}.tmp`
-  await mkdir(path.dirname(sessionFile), { recursive: true })
-  await writeFile(tmp, JSON.stringify(state, null, 1), { mode: 0o600 })
-  await rename(tmp, sessionFile)
-}
-
-export function resetSessionCache() {
-  state = null
-  tokenFlight = null
-  attestation = null
+  mkdirSync(path.dirname(sessionFile), { recursive: true })
+  writeFileSync(tmp, text, { mode: 0o600 })
+  renameSync(tmp, sessionFile)
+  fileText = text
 }
 
 /** Only venice.ai and its Clerk backend are ever contacted. */
@@ -243,8 +278,8 @@ async function ensureSessionIdentity(session) {
 }
 
 /**
- * Mints (or reuses) a Clerk session JWT. Single-flight: concurrent requests wait
- * for the same token instead of minting several.
+ * Mints (or reuses) a Clerk session JWT. Single-flight: concurrent requests of
+ * one session wait for the same token instead of minting several.
  */
 export async function mintToken({ force = false } = {}) {
   const session = await loadSession()
@@ -253,7 +288,7 @@ export async function mintToken({ force = false } = {}) {
   if (!force && session.access && session.expires > Date.now() + tokenRefreshSkewMs) return session.access
   if (tokenFlight) return tokenFlight
 
-  tokenFlight = (async () => {
+  const flight = (async () => {
     try {
       if (!session.sessionId) await ensureSessionIdentity(session)
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -282,11 +317,12 @@ export async function mintToken({ force = false } = {}) {
       }
       throw new Error('could not mint a Venice session token')
     } finally {
-      tokenFlight = null
+      // a new login may have its own by now
+      if (tokenFlight === flight) tokenFlight = null
     }
   })()
-
-  return tokenFlight
+  tokenFlight = flight
+  return flight
 }
 
 /** Some inference requests carry a short-lived client attestation token. */

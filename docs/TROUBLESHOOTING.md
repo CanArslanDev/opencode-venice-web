@@ -16,6 +16,8 @@ tail -40 ~/.config/opencode/venice-web/proxy.log
 2026-01-01T00:00:02.000Z   <- tools: read({"path":"a.txt"})
 ```
 
+`<- the client closed the connection, stopped` is a chat that was cancelled in OpenCode, not an error.
+
 ---
 
 ## The model answers but never calls tools
@@ -42,13 +44,13 @@ A reply that ends with `(venice-web proxy: not called yet: github_create_issue. 
 
 ## `401` / "refresh the cookies" / Cloudflare challenge
 
-The session cookie is stale, was rotated by a fresh browser login, or Cloudflare decided to challenge your IP.
+The session has ended, was replaced by a fresh browser login, or Cloudflare decided to challenge your IP. Venice ends a session 7 days after the sign-in, so a new login about once a week is normal. Sign in to venice.ai in your browser, then:
 
 ```sh
 node src/login.mjs           # re-read the cookie from the browser
-launchctl kickstart -k gui/$(id -u)/ai.opencode.venice-web   # macOS: restart the service
-systemctl --user restart ai.opencode.venice-web               # Linux
 ```
+
+A running proxy uses the new login from its next request on, without a restart (up to 0.3.0 the service had to be restarted right after the login).
 
 A one-off Cloudflare block is retried automatically (`VENICE_WEB_CF_RETRIES`, default 2), so this message only shows up when every attempt was blocked. If it still appears now and then while the next request works, raise `VENICE_WEB_CF_RETRIES` or `VENICE_WEB_CF_RETRY_DELAY` (milliseconds, default 750) and restart the proxy.
 

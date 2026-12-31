@@ -50,7 +50,7 @@ import { installedVersion, releaseState } from './update.mjs'
 import { CLASSIC_PATH, classicPromptTokens, classicReader, hasRewrittenCaret, samplingOptions, toClassicRequest } from './classic.mjs'
 import { debugRaw, log, preview, warn } from './log.mjs'
 import { deepStripNulls, repairJsonControlChars } from './sanitize.mjs'
-import { AGENT_IMAGE_PATH, INFERENCE_PATH, SignInError, loadSession, resetSessionCache, upstreamChat } from './venice.mjs'
+import { AGENT_IMAGE_PATH, INFERENCE_PATH, SignInError, loadSession, upstreamChat } from './venice.mjs'
 import {
   ImageRequestError,
   agentRequest,
@@ -287,7 +287,8 @@ function sendChat(request, mapping, signal) {
 /**
  * Asks the judge whether a reply without tool calls may end the turn. Any
  * failure (network, timeout, an unreadable verdict) returns `null`, which keeps
- * the reply: the judge can only add a retry, never block an answer.
+ * the reply: the judge can only add a retry, never block an answer. Only a client
+ * that left ends the turn here.
  */
 async function askJudge(body, message, signal, send) {
   const model = judgeModel || body.model
@@ -316,6 +317,7 @@ async function askJudge(body, message, signal, send) {
     if (!verdict) warn(`  ~ judge: unreadable verdict ${preview(step.value.text, 80)}, keeping the reply`)
     return verdict
   } catch (error) {
+    if (signal?.aborted) throw error
     warn('  ~ judge failed, keeping the reply:', error.message)
     return null
   }
@@ -365,6 +367,9 @@ const MAX_LOOKUPS = 2
  * without a tool call, and a turn the judge says ended too early all get another
  * upstream attempt (free on the web plan). `preferAnswer()` decides whether the
  * retry replaces the first answer, so a retry can never blank out a good reply.
+ *
+ * `signal` aborts when the client leaves. The request that is running then fails,
+ * and that error always ends the turn: nobody is there for another attempt.
  */
 export async function* openaiChunks(body, mapping, upstreamBody, signal, { send = sendChat } = {}) {
   const id = `chatcmpl-${randomUUID().replaceAll('-', '')}`
@@ -528,6 +533,7 @@ export async function* openaiChunks(body, mapping, upstreamBody, signal, { send 
           } else if (decision.reason.startsWith('judge:')) break
         }
       } catch (error) {
+        if (signal?.aborted) throw error
         warn('  ~ retry failed:', error.message)
         break
       }
@@ -574,6 +580,7 @@ export async function* openaiChunks(body, mapping, upstreamBody, signal, { send 
             }
           }
         } catch (error) {
+          if (signal?.aborted) throw error
           warn('  ~ classic-route fallback failed:', error.message)
         }
       }
@@ -783,7 +790,20 @@ export function mapRequest(body) {
   return mapping
 }
 
+/** Answers one chat request, and stops working on it when the client closes the connection (a cancelled chat). */
 async function handleChat(req, res) {
+  const abort = new AbortController()
+  // not `aborted` of the request: Node emits that only while the body is still coming in
+  res.on('close', () => abort.abort())
+  try {
+    await answerChat(req, res, abort.signal)
+  } catch (error) {
+    if (!abort.signal.aborted) throw error
+    log('  <- the client closed the connection, stopped')
+  }
+}
+
+async function answerChat(req, res, signal) {
   const body = await readJson(req)
   const mapping = mapRequest(body)
 
@@ -810,13 +830,11 @@ async function handleChat(req, res) {
     `-> ${body.model}${mapping.route === 'classic' ? ' (classic)' : ''} • ${body.messages?.length ?? 0} msgs • ${names.length} tools${names.length ? ` [${names.join(',')}]` : ''}${mapping.deferred ? ` • ${mapping.deferred.size} by name only` : ''}${mapping.images.length ? ` • ${mapping.images.length} image(s)` : ''} • stream=${body.stream !== false}`,
   )
 
-  const abort = new AbortController()
-  req.on('aborted', () => abort.abort())
-
   let upstream
   try {
-    upstream = await sendChat(mapping.request, mapping, abort.signal)
+    upstream = await sendChat(mapping.request, mapping, signal)
   } catch (error) {
+    if (signal.aborted) throw error
     return openaiError(res, error instanceof SignInError || error.signIn ? 401 : 502, error.message)
   }
 
@@ -825,7 +843,7 @@ async function handleChat(req, res) {
     return openaiError(res, upstream.status, `${apiBase} responded HTTP ${upstream.status}: ${text.slice(0, 400)}`)
   }
 
-  const chunks = openaiChunks(body, mapping, upstream.body, abort.signal)
+  const chunks = openaiChunks(body, mapping, upstream.body, signal)
 
   if (body.stream === false) {
     const message = { role: 'assistant', content: '' }
@@ -863,22 +881,18 @@ async function handleChat(req, res) {
   const keepalive = setInterval(() => {
     if (!res.writableEnded) res.write(': keepalive\n\n')
   }, 15_000)
-  const stopKeepalive = () => {
-    clearInterval(keepalive)
-    req.off('aborted', stopKeepalive)
-  }
-  req.on('aborted', stopKeepalive)
 
   try {
     for await (const part of chunks) res.write(`data: ${JSON.stringify(part)}\n\n`)
     res.write('data: [DONE]\n\n')
   } catch (error) {
+    if (signal.aborted) throw error
     warn('stream error:', error.message)
     // the 200 is already sent, so the error object is the only place a client can see a rate limit
     const limited = isRateLimit(error.message)
     res.write(`data: ${JSON.stringify({ error: { message: limited ? `Venice rate limit: ${error.message}` : error.message, type: limited ? 'rate_limit_error' : 'venice_web_error', ...(limited ? { code: 'rate_limit_exceeded' } : {}) } })}\n\n`)
   } finally {
-    stopKeepalive()
+    clearInterval(keepalive)
   }
   res.end()
 }
@@ -917,7 +931,6 @@ export function createServer() {
       }
 
       if (req.method === 'POST' && url.pathname === '/reload') {
-        resetSessionCache()
         const session = await loadSession({ force: true })
         return json(res, 200, { ok: true, account: session.email || (session.veniceAuth ? 'wallet' : null) })
       }
