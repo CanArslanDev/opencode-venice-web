@@ -4,39 +4,7 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {
-  EMPTY_MARKER,
-  EMPTY_RETRY_REMINDER,
-  RETRY_REMINDER,
-  TOOL_PROMPT,
-  applyFallback,
-  extractEnvelopes,
-  fallbackAnswerText,
-  FAILURE_RETRY_REMINDER,
-  BROKEN_ENVELOPE_REMINDER,
-  CONTINUE_REMINDER,
-  JUDGE_PROMPT,
-  RESULT_REMINDER,
-  buildJudgeRequest,
-  inspectCalls,
-  isEmptyAnswer,
-  judgeDecision,
-  lastToolResult,
-  normalizeToolName,
-  parseJudgeVerdict,
-  parseNativeCalls,
-  parseToolReply,
-  stripToolMarkup,
-  preferAnswer,
-  cleanLeakedEnvelope,
-  reasoningMode,
-  repairArguments,
-  salvageCalls,
-  shouldRetry,
-  textOf,
-  toVeniceRequest,
-  withRetryReminder,
-} from '../src/lib/emulate.mjs'
+import { EMPTY_MARKER, EMPTY_RETRY_REMINDER, RETRY_REMINDER, TOOL_PROMPT, applyFallback, extractEnvelopes, fallbackAnswerText, FAILURE_RETRY_REMINDER, BROKEN_ENVELOPE_REMINDER, CONTINUE_REMINDER, JUDGE_PROMPT, RESULT_REMINDER, buildJudgeRequest, inspectCalls, isEmptyAnswer, judgeDecision, lastToolResult, normalizeToolName, parseJudgeVerdict, parseNativeCalls, parseToolReply, stripToolMarkup, preferAnswer, cleanLeakedEnvelope, reasoningMode, repairArguments, salvageCalls, shouldRetry, textOf, toVeniceRequest, withRetryReminder, partialContent } from '../src/lib/emulate.mjs'
 import { DEFAULT_MODEL, MODELS } from '../src/lib/models.mjs'
 import * as real from './fixtures/real-replies.mjs'
 
@@ -658,4 +626,32 @@ test('preferAnswer: with replaceAnswer a real retry answer replaces the first on
   // never with a blank retry, a prose retry or a call with problems
   assert.equal(preferAnswer(emptyEnvelope(), first, { replaceAnswer: true }), false)
   assert.equal(preferAnswer({ ...retry, sawEnvelope: false }, first, { replaceAnswer: true }), false)
+})
+
+test('a long finished answer on a user turn is not regenerated', () => {
+  const message = parseToolReply(JSON.stringify({ content: 'x'.repeat(400), status: 'done', tool_calls: [] }))
+  assert.deepEqual(shouldRetry({ message, lastRole: 'user' }), { retry: false })
+  const short = parseToolReply(JSON.stringify({ content: 'I will check.', status: 'done', tool_calls: [] }))
+  assert.equal(shouldRetry({ message: short, lastRole: 'user' }).retry, true)
+})
+
+
+test('partialContent decodes the content field of a half-written envelope', () => {
+  assert.equal(partialContent('{"content":"hi the'), 'hi the')
+  assert.equal(partialContent('{"content":"hi there","status":"done","tool_calls":[]}'), 'hi there')
+  assert.equal(partialContent('{"content":"a\nb"'), 'a\nb')
+  assert.equal(partialContent('{"content":"caf\u00e9"'), 'café')
+  // an escaped quote stays inside the text, a half-written escape does not run on
+  assert.equal(partialContent('{"content":"say \\"hi\\""'), 'say "hi"')
+  assert.equal(partialContent('{"content":"tail ' + '\\'), 'tail ')
+})
+
+test('partialContent is empty before the content field and for non-string values', () => {
+  assert.equal(partialContent(''), '')
+  assert.equal(partialContent('{'), '')
+  assert.equal(partialContent('{"tool_calls":['), '')
+  assert.equal(partialContent('{"content":'), '')
+  assert.equal(partialContent('{"content":5}'), '')
+  // an empty content string is empty, not a parse failure
+  assert.equal(partialContent('{"content":"","status":"continue"}'), '')
 })

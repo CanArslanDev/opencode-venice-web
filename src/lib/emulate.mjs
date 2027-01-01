@@ -364,6 +364,8 @@ export function shouldRetry({ message, lastRole, available = [] }) {
   }
   if (lastRole === 'user') {
     if (message.status === 'ask') return { retry: false }
+    // a long finished answer is a real answer; regenerating it only multiplies the wait
+    if (message.status === 'done' && message.content.length >= 400) return { retry: false }
     return { retry: true, reason: 'envelope without tool calls', reminder: RETRY_REMINDER }
   }
   // After a tool result: done, ask, or no status at all. Only a reader of the
@@ -1261,6 +1263,42 @@ function buildCall(call) {
  * last resort `salvageCalls()`. A reply that looks like an envelope but defeats
  * all of them is flagged `brokenEnvelope`, so it is retried instead of shown.
  */
+/**
+ * The reply's `content` value as decoded so far, or '' before the field starts.
+ * Lets a reply stream live while its envelope is still being written.
+ */
+export function partialContent(text) {
+  const key = text.indexOf('"content"')
+  if (key < 0) return ''
+  let i = text.indexOf(':', key + 9)
+  if (i < 0) return ''
+  i++
+  while (i < text.length && /\s/.test(text[i])) i++
+  if (text[i] !== '"') return ''
+  i++
+  let out = ''
+  for (; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '\\') {
+      const next = text[i + 1]
+      if (next === undefined) break
+      if (next === 'u') {
+        const hex = text.slice(i + 2, i + 6)
+        if (hex.length < 4) break
+        out += String.fromCharCode(parseInt(hex, 16))
+        i += 5
+        continue
+      }
+      out += ({ n: '\n', t: '\t', r: '\r' })[next] ?? next
+      i++
+      continue
+    }
+    if (ch === '"') break
+    out += ch
+  }
+  return out
+}
+
 export function extractEnvelopes(text) {
   const parts = []
   const tool_calls = []

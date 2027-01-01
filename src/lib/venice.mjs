@@ -99,7 +99,7 @@ export async function veneziaFetch(url, init = {}) {
   const response =
     client === 'curl'
       ? await curlFetch(url, { method: init.method, headers, body: init.body, signal })
-      : await fetch(url, { ...init, headers, redirect: 'error', signal })
+      : await retryingFetch(url, { ...init, headers, redirect: 'error', signal })
 
   // Clerk rotates __client while it is used; keep the newer value.
   const rotated = response.headers.getSetCookie().find((cookie) => cookie.startsWith('__client='))
@@ -121,6 +121,20 @@ export async function veneziaFetch(url, init = {}) {
   }
 
   return response
+}
+
+/** Network errors are logged with their cause; only Clerk (sign-in) calls are retried. */
+async function retryingFetch(url, init) {
+  const tries = new URL(url).origin === clerkBase ? 3 : 1
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fetch(url, init)
+    } catch (error) {
+      console.error(`fetch ${new URL(url).host} failed (${attempt}/${tries}): ${error.cause?.code ?? error.cause?.message ?? error.name}`)
+      if (attempt >= tries || init.signal?.aborted) throw error
+      await new Promise((resolve) => setTimeout(resolve, 1000 * attempt))
+    }
+  }
 }
 
 /** Reads the active session id and account from Clerk. */

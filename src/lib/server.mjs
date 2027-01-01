@@ -21,6 +21,7 @@ import {
   judgeDecision,
   parseJudgeVerdict,
   parseToolReply,
+  partialContent,
   preferAnswer,
   serverLoopMessage,
   shouldRetry,
@@ -124,15 +125,17 @@ function modelList() {
 
 /**
  * Reads an upstream stream to completion, yielding deltas that are safe to
- * forward while it runs: reasoning always, content only when tools are not
- * emulated (in emulated mode the whole text has to be parsed first).
+ * forward while it runs. With tools the reply is an envelope: its `content`
+ * field is decoded and streamed live (`partialContent`), and `sent` (shared by
+ * every attempt of a turn) holds what the client already has, so the caller
+ * only sends the remainder. Without tools every content delta goes straight on.
  *
  * The returned generator resolves to the collected state. With `stopServerLoop`
  * it stops early when Venice's own agent loop runs past `SERVER_LOOP_STEPS` and
  * sets `serverLoop` (see the comment in `apply`).
  * @returns {AsyncGenerator<object, {text: string, answer: string, reasoning: string, terminal: boolean, chunks: object[], steps: Set<string>, nativeTools: Set<string>, serverLoop: boolean, compacted: ?{originalTokens: ?number, summaryChars: number}}>}
  */
-export async function* collectStream(upstreamBody, mapping, chunk, { stopServerLoop = false } = {}) {
+export async function* collectStream(upstreamBody, mapping, chunk, { stopServerLoop = false, sent = { text: '' } } = {}) {
   const reader = upstreamBody.getReader()
   // the classic route streams one JSON object per line; classicReader() turns
   // those into the agent route's event names
@@ -205,17 +208,34 @@ export async function* collectStream(upstreamBody, mapping, chunk, { stopServerL
       const delta = event.delta ?? ''
       if (itemTypes.get(event.output_index) === 'reasoning') {
         state.reasoning += delta
-        return chunk({ reasoning_content: delta })
+        return mapping.emulatedTools ? null : chunk({ reasoning_content: delta })
       }
-      if (mapping.emulatedTools) state.text += delta
-      else {
+      if (mapping.emulatedTools) {
+        // Live-stream the envelope's content field: the reply is one JSON object,
+        // so the visible text is the `content` string. Without this nothing reaches
+        // the client until the whole envelope parses (measured 7 tok/s vs 90+).
+        state.text += delta
+        // `sent` is shared across the attempts of one turn: the client keeps what it
+        // already saw, so a retry tops the text up instead of repeating it.
+        // Only stream while the reply still reads as the envelope. Once Venice's own
+        // native tool loop takes over, the delta stream is native markup, the envelope
+        // stops being readable, and the final parsed text is emitted whole instead.
+        const so_far = partialContent(state.text)
+        if (so_far.length && so_far.length > sent.text.length) {
+          const fresh = so_far.slice(sent.text.length)
+          sent.text = so_far
+          state.answer = so_far
+          return chunk({ content: fresh })
+        }
+        if (!so_far.length) sent.text = ''
+      } else {
         state.answer += delta
         return chunk({ content: delta })
       }
     }
     if (/^response\.(reasoning_text|reasoning_summary_text)\.delta$/.test(event.type)) {
       state.reasoning += event.delta ?? ''
-      return chunk({ reasoning_content: event.delta ?? '' })
+      return mapping.emulatedTools ? null : chunk({ reasoning_content: event.delta ?? '' })
     }
     if (event.type === 'response.completed') state.terminal = true
     if (event.type === 'response.incomplete') throw new Error('Venice generation was incomplete')
@@ -365,7 +385,8 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
 
   yield chunk({ role: 'assistant', content: '' })
 
-  let state = yield* collectStream(upstreamBody, mapping, chunk, { stopServerLoop: mapping.emulatedTools })
+  const sent = { text: '' }
+  let state = yield* collectStream(upstreamBody, mapping, chunk, { stopServerLoop: mapping.emulatedTools, sent })
   let message = null
 
   if (mapping.emulatedTools) {
@@ -431,6 +452,7 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
         // the last allowed retry runs to the end, so the turn always gets an answer
         const retryState = yield* collectStream(retryResponse.body, mapping, chunk, {
           stopServerLoop: formatRetries < 2,
+          sent,
         })
         const retryMessage = read(retryState.text, retryState)
         if (preferAnswer(retryMessage, message, { replaceAnswer: decision.replaceAnswer })) {
@@ -469,13 +491,23 @@ async function* openaiChunks(body, mapping, upstreamBody, signal) {
     if (message.tool_calls) {
       finish = 'tool_calls'
       log(`  <- tools: ${message.tool_calls.map((call) => `${call.function.name}(${call.function.arguments.slice(0, 80)})`).join(' | ')}`)
+      const head = message.content || ''
+      // a tool-call reply carries its text in the same frame as the calls, so the client
+      // cannot have shown it yet unless the live stream already did
+      const restCalls = head.startsWith(sent.text) ? head.slice(sent.text.length) : head
+      sent.text = head
       yield chunk({
-        content: message.content || '',
+        content: restCalls,
         tool_calls: message.tool_calls.map((call, index) => ({ index, ...call })),
       })
     } else {
       log(`  <- no tools${message.status ? ` • status ${message.status}` : ''} • text: ${preview(message.content ?? '', 110)}`)
-      yield chunk({ content: message.content ?? '' })
+      const final = message.content ?? ''
+      // the live stream already showed the head of this text; send only the rest, and
+      // the whole text when the parsed answer no longer starts with what was shown
+      const rest = final.startsWith(sent.text) ? final.slice(sent.text.length) : final
+      sent.text = final
+      yield chunk({ content: rest })
     }
   }
 
@@ -787,7 +819,26 @@ async function handleChat(req, res) {
   req.on('aborted', stopKeepalive)
 
   try {
-    for await (const part of chunks) res.write(`data: ${JSON.stringify(part)}\n\n`)
+    // repeat guard: if the model starts looping, stop the stream instead of painting
+    // the same block over and over on the user's screen (Venice does this under errors).
+    let emitted = '', loopHits = 0
+    const RW = 200
+    for await (const part of chunks) {
+      const d = part?.choices?.[0]?.delta ?? {}
+      const piece = (d.content ?? '') + (d.reasoning_content ?? '')
+      if (piece) {
+        emitted += piece
+        if (emitted.length > RW * 3) {
+          const a = emitted.slice(-RW), b = emitted.slice(-2 * RW, -RW), c = emitted.slice(-3 * RW, -2 * RW)
+          loopHits = (a === b && b === c) ? loopHits + 1 : 0
+          if (loopHits >= 1) {
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '\n\n[loop stopped by guard]' } }] })}\n\n`)
+            break
+          }
+        }
+      }
+      res.write(`data: ${JSON.stringify(part)}\n\n`)
+    }
     res.write('data: [DONE]\n\n')
   } catch (error) {
     warn('stream error:', error.message)
